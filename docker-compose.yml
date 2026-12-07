@@ -1,0 +1,25 @@
+# Judge build:
+#   STL_DATA_DIR=/path/to/stl-hackathon-2026-grid-starter docker compose up --build
+# then open http://localhost:8080. The first start builds the cache (about a minute).
+services:
+  fws:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Optional "Ask the coach" LLM. Either Anthropic:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # ...or any OpenAI-compatible endpoint (OpenAI, OpenRouter, vLLM, Ollama, LM Studio):
+      #   FWS_LLM_PROVIDER=openai FWS_LLM_BASE_URL=... FWS_LLM_MODEL=... FWS_LLM_API_KEY=...
+      # For a server on the host machine use http://host.docker.internal:<port>/v1 as the base URL.
+      FWS_LLM_PROVIDER: ${FWS_LLM_PROVIDER:-}
+      FWS_LLM_MODEL: ${FWS_LLM_MODEL:-}
+      FWS_LLM_BASE_URL: ${FWS_LLM_BASE_URL:-}
+      FWS_LLM_API_KEY: ${FWS_LLM_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      FWS_REBUILD: ${FWS_REBUILD:-0}
+    volumes:
+      - ${STL_DATA_DIR:-../stl-hackathon-2026-grid-starter}:/data:ro
+      - fws-cache:/cache
+volumes:
+  fws-cache:

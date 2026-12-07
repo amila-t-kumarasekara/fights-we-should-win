@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "fights-we-should-win": {
+      "command": "./bin/mcp",
+      "args": [],
+      "env": { "FWS_DB": ".cache/fws.duckdb" }
+    }
+  }
+}

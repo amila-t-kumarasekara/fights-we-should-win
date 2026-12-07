@@ -1,0 +1,13 @@
+.git
+.cache
+bin
+web/node_modules
+web/dist
+training/.venv
+training/model.json
+*.zst
+*.jsonl
+*.duckdb
+*.parquet
+.idea
+.DS_Store
