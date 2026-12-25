@@ -29,6 +29,18 @@ A dated log of which agent or JetBrains tool did what, what it got right, and wh
 
 **Verified:** config resolution tests; a full tool loop against a fake OpenAI-compatible server (tool call → tool result message with `tool_call_id` → cited answer); endpoint errors surface to the UI. Not yet run against a live model of either provider.
 
+## 2026-12-07 — Claude Code: new loss tags, tag coverage, printable report, agent data notice
+
+**Task:** the "must add" items from the New Features Plan.
+
+**What it did**
+- Measured the data before choosing rules: favored teams that fight deep in enemy territory lose *less* often (10% vs 17%), so "overextended" also requires a 1,500+ gold lead and is scoped narrowly (mean pre-fight position about halfway from the river to the enemy base).
+- Added three tags to `internal/fights`: *Overextended*, *Objective given up* (enemy epic objective during the fight or within 60 s after it), and *Picked before the fight* (only alongside *Outnumbered start*, as its explanation). Unit tests for each.
+- Added league-wide tag coverage (`query.TagCoverage`, shown on the How it works page). Should-win lost teamfights with at least one tag: 600 → 764 of 961 (62% → 79.5%). Cloud9 2026: 19 → 22 of 24. Tags are not model inputs, so no retraining.
+- Print styles for the opponent report (A4 landscape, light colors, no controls, grids kept side by side); data notice on the coach screen and README.
+
+**Not yet verified:** the printed report in a browser's print preview.
+
 ## Template for later entries
 
 ```

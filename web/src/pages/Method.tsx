@@ -30,6 +30,7 @@ export default function Method() {
   const { meta } = useApp();
   const m = meta?.model;
   const mt = m?.metrics;
+  const cov = m?.tag_coverage;
   const coefs = (m?.features ?? []).map((f, i) => ({ f, label: m?.labels?.[f] ?? f, c: m?.coef?.[i] ?? 0 })).sort((a, b) => Math.abs(b.c) - Math.abs(a.c));
   const maxC = Math.max(0.1, ...coefs.map((c) => Math.abs(c.c)));
   return (
@@ -105,7 +106,25 @@ export default function Method() {
             <li><b>Carry caught first</b>: the team's highest net-worth player was the fight's first death.</li>
             <li><b>Ultimates down</b>: 2+ fewer ultimates ready.</li>
             <li><b>Fought off objective</b>: ahead by 1,500+ gold with no live epic objective within 3,000 units.</li>
+            <li><b>Overextended</b>: ahead by 1,500+ gold, with the team's average pre-fight position about halfway from the river to the enemy base or deeper.</li>
+            <li><b>Objective given up</b>: the enemy took a dragon, elder, baron, herald or Atakhan during the fight or within 60 s after it.</li>
+            <li><b>Picked before the fight</b>: shown with <i>Outnumbered start</i> when a teammate died in the 20 s before it and was still dead. It explains the outnumbered start.</li>
           </ul>
+          {cov && cov.should_win_lost > 0 && (
+            <>
+              <h3 style={{ marginTop: 14 }}>Tag coverage, all teams</h3>
+              <div className="sub">
+                {cov.tagged.toLocaleString()} of {cov.should_win_lost.toLocaleString()} should-win lost teamfights ({Math.round(100 * cov.share)}%) have at least one tag. A fight can have several.
+              </div>
+              <table style={{ marginTop: 8 }}>
+                <tbody>
+                  {cov.by_tag.map((t) => (
+                    <tr key={t.tag}><td>{t.label}</td><td className="num">{t.count.toLocaleString()}</td><td className="num">{Math.round(100 * t.share)}%</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
           <div className="note">
             Limits: GRID reports positions only at event moments, so replays interpolate between them. It reports an ultimate going on cooldown but never coming back, so readiness is estimated from level and a cooldown since the last cast. Health is as last reported by the feed. "Should-win" = pre-fight p(win) ≥ {meta?.should_win_p ?? 0.65} and lost.
           </div>

@@ -22,8 +22,14 @@ type Params struct {
 	PreFightS     float64 // features are read this long before the first kill
 	LateArrivalS  float64
 	ShouldWinP    float64
-	AheadGold     float64 // "ahead" for the fought-off-objective tag
+	AheadGold     float64 // "ahead" for the fought-off-objective and overextended tags
 	LiveObjRadius float64
+	// OverextendDepth is how far past the river (in x+y map units, toward the
+	// enemy base) the team's mean pre-fight position must be. The river is at 0
+	// and the enemy base edge at about 7,270, so 3,600 is roughly halfway.
+	OverextendDepth float64
+	GiveUpWindowS   float64 // enemy epic objectives this long after the fight count as "given up"
+	PickedBeforeS   float64 // a teammate death this long before the first kill explains being outnumbered
 }
 
 // DefaultParams are the starting thresholds from the plan.
@@ -31,6 +37,7 @@ var DefaultParams = Params{
 	JoinGapS: 15, JoinRadius: 2500, NearRadius: 2500, PosMaxAgeS: 10,
 	ObjWindowS: 30, ObjRadius: 3000, ObjValue: 1.5, PreFightS: 5,
 	LateArrivalS: 5, ShouldWinP: 0.65, AheadGold: 1500, LiveObjRadius: 3000,
+	OverextendDepth: 3600, GiveUpWindowS: 60, PickedBeforeS: 20,
 }
 
 // Kill, Objective, NPCEvent and Snap are the per-game inputs.
@@ -146,7 +153,16 @@ const (
 	TagCarry       = "carry_caught_first"
 	TagUlts        = "ults_down"
 	TagOffObj      = "fought_off_objective"
+	TagOverextend  = "overextended"
+	TagGaveUpObj   = "objective_given_up"
+	TagPicked      = "picked_before" // only ever alongside TagOutnumbered: it says why
 )
+
+// TagOrder lists every tag in display order.
+var TagOrder = []string{TagOutnumbered, TagPicked, TagLate, TagCarry, TagUlts, TagOffObj, TagOverextend, TagGaveUpObj}
+
+// epicObjectives are the neutral objectives the objective-given-up tag looks at.
+var epicObjectives = map[string]bool{"drake": true, "elder": true, "baron": true, "herald": true, "atakhan": true}
 
 var TagLabel = map[string]string{
 	TagOutnumbered: "Outnumbered start",
@@ -154,6 +170,9 @@ var TagLabel = map[string]string{
 	TagCarry:       "Carry caught first",
 	TagUlts:        "Ultimates down",
 	TagOffObj:      "Fought off objective",
+	TagOverextend:  "Overextended",
+	TagGaveUpObj:   "Objective given up",
+	TagPicked:      "Picked before the fight",
 }
 
 func killPos(k Kill) (float64, float64) {
@@ -300,7 +319,9 @@ func build(g *Game, f *Fight, p Params) {
 		}
 	}
 
-	// Proximity participants and pre-fight state.
+	// Proximity participants and pre-fight state. depthSum/depthN collect each
+	// side's pre-fight positions along the blue-to-red diagonal (x+y-MapSize).
+	depthSum, depthN := map[string]float64{}, map[string]int{}
 	for pid, snaps := range g.Snaps {
 		team := g.PlayerTeam[pid]
 		side := g.side(team)
@@ -340,6 +361,10 @@ func build(g *Game, f *Fight, p Params) {
 			pp.PreX, pp.PreY = pre.X, pre.Y
 			pp.NW, pp.Level, pp.HP = pre.NW, pre.Level, pre.HP
 			pp.Ult = pre.Alive && grid.UltReady(pre.Level, pre.LastUlt, t0)
+			if pre.HasPos && pre.Alive && t0-pre.T <= p.PosMaxAgeS {
+				depthSum[side] += pre.X + pre.Y - MapSize
+				depthN[side]++
+			}
 		}
 	}
 
@@ -503,8 +528,34 @@ func build(g *Game, f *Fight, p Params) {
 			break
 		}
 	}
+	// Deaths shortly before the fight, by side, of players still dead at the first kill.
+	pickedBefore := map[string]bool{}
+	for _, k := range g.Kills {
+		if k.T >= f.TStart || k.T < f.TStart-p.PickedBeforeS {
+			continue
+		}
+		side := g.side(g.PlayerTeam[k.Victim])
+		if side == "" {
+			continue
+		}
+		if s, ok := at(g.Snaps[k.Victim], f.TStart-0.5); ok && s.Alive && s.T > k.T {
+			continue // already respawned
+		}
+		pickedBefore[side] = true
+	}
+	// Epic objectives the enemy took during the fight or soon after, anywhere on the map.
+	tookEpic := map[string]bool{}
+	for _, o := range g.Objectives {
+		if epicObjectives[o.Type] && o.T >= f.TStart && o.T <= f.TEnd+p.GiveUpWindowS {
+			tookEpic[g.side(o.TeamID)] = true
+		}
+	}
 	tags := func(side string) []string {
 		var t []string
+		enemy := "red"
+		if side == "red" {
+			enemy = "blue"
+		}
 		near, enemyNear, ult, enemyUlt := ft.NearBlue, ft.NearRed, ft.UltBlue, ft.UltRed
 		lead := ft.NWDiff
 		if side == "red" {
@@ -513,6 +564,9 @@ func build(g *Game, f *Fight, p Params) {
 		}
 		if near < enemyNear {
 			t = append(t, TagOutnumbered)
+			if pickedBefore[side] {
+				t = append(t, TagPicked)
+			}
 		}
 		for _, pp := range parts {
 			if pp.Side == side && pp.JoinedT > f.TStart+p.LateArrivalS {
@@ -528,6 +582,18 @@ func build(g *Game, f *Fight, p Params) {
 		}
 		if lead > p.AheadGold && ft.ObjectiveUp == "" {
 			t = append(t, TagOffObj)
+		}
+		if n := depthN[side]; lead > p.AheadGold && n > 0 {
+			depth := depthSum[side] / float64(n)
+			if side == "red" {
+				depth = -depth
+			}
+			if depth >= p.OverextendDepth {
+				t = append(t, TagOverextend)
+			}
+		}
+		if tookEpic[enemy] {
+			t = append(t, TagGaveUpObj)
 		}
 		return t
 	}

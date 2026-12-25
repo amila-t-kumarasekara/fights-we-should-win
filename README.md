@@ -63,6 +63,8 @@ FWS_LLM_PROVIDER=openai FWS_LLM_BASE_URL=https://api.openai.com/v1 FWS_LLM_MODEL
 FWS_LLM_PROVIDER=openai FWS_LLM_BASE_URL=http://localhost:11434/v1 FWS_LLM_MODEL=<model> make serve
 ```
 
+**Data notice.** To answer, the agent sends the question and the tool results it reads (fight rows, team and player names derived from the GRID data) to the configured LLM provider. The data is licensed for this hackathon only, so use a provider account whose data-retention settings you have checked, or a local model. The coach screen shows the same notice.
+
 In Docker, pass the same variables to `docker compose up`; for a server on your machine use `http://host.docker.internal:<port>/v1`. The OpenAI-compatible adapter uses plain `POST /chat/completions` with function tools, so the model must support tool calling.
 
 ## Local development
@@ -119,6 +121,8 @@ The GRID data is licensed only for this hackathon. This repo never contains it:
 - `.gitignore` covers `*.zst`, `*.jsonl`, `*.duckdb`, `*.parquet`, `.cache/`, derived CSVs, `training/model.json` and the clone folder;
 - `scripts/check-no-data.sh` runs as a pre-commit hook (`ln -sf ../../scripts/check-no-data.sh .git/hooks/pre-commit`);
 - only aggregate numbers and charts are committed.
+
+The trained `training/model.json` and the fight database are derived from the data and must not be used after the hackathon.
 
 ## License
 

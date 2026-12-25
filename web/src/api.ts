@@ -274,6 +274,7 @@ export interface Meta {
     features?: string[];
     coef?: number[];
     labels?: Record<string, string>;
+    tag_coverage?: { should_win_lost: number; tagged: number; share: number; by_tag: TagCount[] };
   };
   agent_enabled: boolean;
   agent?: { enabled: boolean; provider?: string; model?: string };

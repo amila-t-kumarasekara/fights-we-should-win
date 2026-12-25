@@ -23,6 +23,9 @@ const TAGS: [string, string][] = [
   ["carry_caught_first", "Carry caught first"],
   ["ults_down", "Ultimates down"],
   ["fought_off_objective", "Fought off objective"],
+  ["overextended", "Overextended"],
+  ["objective_given_up", "Objective given up"],
+  ["picked_before", "Picked before the fight"],
 ];
 
 const MINUTES: [string, string][] = [

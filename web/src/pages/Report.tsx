@@ -28,8 +28,13 @@ export default function Report() {
         <div>
           <h1>Opponent report</h1>
           <p>Where and when they fight, and how they convert their setups. Last {lastN} series; league baselines from the same league.</p>
+          {r && (
+            <p className="print-only">
+              {r.opponent.team.name} · prepared for {teamName} · {new Date().toISOString().slice(0, 10)} · fights-we-should-win
+            </p>
+          )}
         </div>
-        <div className="row">
+        <div className="row no-print">
           <select value={oppId} onChange={(e) => set("opp", e.target.value)} aria-label="Opponent">
             {opponents.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
           </select>

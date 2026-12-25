@@ -22,7 +22,7 @@ How the data works:
 - A teamfight is a cluster of 3+ kills (or 2 kills with 3+ players per side) close in time and space.
 - Each fight has p_win: the team's pre-fight win chance from a calibrated logistic model (gold, levels, numbers, ultimates, dragons, position).
 - "Should-win" = p_win >= 0.65 and the team lost the fight. FPAE = actual fight wins minus expected wins.
-- Loss tags are rule-based: outnumbered start, late arrival, carry caught first, ultimates down, fought off objective.
+- Loss tags are rule-based: outnumbered start (with "picked before the fight" when a pick caused it), late arrival, carry caught first, ultimates down, fought off objective, overextended, objective given up. A lost fight can have several tags or none.
 - Ultimate readiness is estimated from cooldowns because the feed does not report it directly; positions exist only at event moments.
 
 Rules:

@@ -69,7 +69,7 @@ func (s scopeArgs) scope() query.Scope {
 // Tools returns the registry bound to a query layer.
 func Tools(q *query.Q) []Tool {
 	zones := strings.Join(fights.Zones, ", ")
-	tags := []string{fights.TagOutnumbered, fights.TagLate, fights.TagCarry, fights.TagUlts, fights.TagOffObj}
+	tags := fights.TagOrder
 	return []Tool{
 		{
 			Name: "list_teams",

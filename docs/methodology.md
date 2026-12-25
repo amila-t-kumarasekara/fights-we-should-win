@@ -77,6 +77,11 @@ Strongest weights (standardized): average level lead, net-worth lead, fight on b
 | Carry caught first | the team's highest net-worth living player was the fight's first death |
 | Ultimates down | 2+ fewer ultimates ready |
 | Fought off objective | ahead by 1,500+ gold with no epic objective alive within 3,000 units |
+| Overextended | ahead by 1,500+ gold and the team's mean pre-fight position is at least 3,600 units (x + y) past the river toward the enemy base, about halfway to it |
+| Objective given up | the enemy took an epic objective (dragon, elder, baron, herald, Atakhan) anywhere on the map during the fight or within 60 s after it |
+| Picked before the fight | only with *Outnumbered start*: a teammate died in the 20 s before the first kill and was still dead when it started. It explains the outnumbered start rather than adding a new cause |
+
+Tags are not model inputs; changing them does not require retraining. Coverage (the share of should-win losses with at least one tag, across all teams) is shown on the *How it works* page so new tags are judged league-wide, not on one team.
 
 ## Known limits
 

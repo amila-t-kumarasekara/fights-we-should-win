@@ -81,3 +81,36 @@ func TestDetect(t *testing.T) {
 		t.Errorf("vector = %v", v)
 	}
 }
+
+func TestNewTags(t *testing.T) {
+	// The base fight: blue takes the drake during the fight, so red gave it up.
+	f := Detect(synthetic(), DefaultParams)[0]
+	if !slices.Contains(f.TagsRed, TagGaveUpObj) || slices.Contains(f.TagsBlue, TagGaveUpObj) {
+		t.Errorf("objective given up: blue %v red %v", f.TagsBlue, f.TagsRed)
+	}
+	if slices.Contains(f.TagsRed, TagPicked) || slices.Contains(f.TagsBlue, TagOverextend) {
+		t.Errorf("unexpected tags: blue %v red %v", f.TagsBlue, f.TagsRed)
+	}
+
+	// r5 was picked far away 10 s before the fight and is still dead: red was
+	// outnumbered because of the pick.
+	g := synthetic()
+	g.Kills = append([]Kill{{T: 590, Killer: "b1", Victim: "r5", KillerTeam: "B", VictimTeam: "R", KX: 2000, KY: 4500, VX: 2000, VY: 4500}}, g.Kills...)
+	g.Snaps["r5"] = append(g.Snaps["r5"], Snap{T: 590, X: 2000, Y: 4500, HasPos: true, NW: 7000, Alive: false, Level: 8, LastUlt: -1})
+	fs := Detect(g, DefaultParams)
+	f = fs[1] // fs[0] is the pick itself
+	if !slices.Contains(f.TagsRed, TagOutnumbered) || !slices.Contains(f.TagsRed, TagPicked) {
+		t.Errorf("picked before: red %v", f.TagsRed)
+	}
+
+	// Blue fights deep on red's half while 15k ahead: overextended.
+	g = synthetic()
+	for _, pid := range []string{"b1", "b2", "b3", "b4", "b5"} {
+		g.Snaps[pid][0].X += 2000
+		g.Snaps[pid][0].Y += 3500
+	}
+	f = Detect(g, DefaultParams)[0]
+	if !slices.Contains(f.TagsBlue, TagOverextend) || slices.Contains(f.TagsRed, TagOverextend) {
+		t.Errorf("overextended: blue %v red %v", f.TagsBlue, f.TagsRed)
+	}
+}

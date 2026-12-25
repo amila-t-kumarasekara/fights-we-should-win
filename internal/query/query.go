@@ -1152,6 +1152,46 @@ type ModelInfo struct {
 	Features   []string          `json:"features,omitempty"`
 	Coef       []float64         `json:"coef,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
+	Coverage   *TagCoverage      `json:"tag_coverage,omitempty"`
+}
+
+// TagCoverage measures how many should-win lost teamfights, across every team,
+// have at least one loss tag, and how often each tag fires on them.
+type TagCoverage struct {
+	ShouldWinLost int        `json:"should_win_lost"`
+	Tagged        int        `json:"tagged"`
+	Share         float64    `json:"share"`
+	ByTag         []TagCount `json:"by_tag"`
+}
+
+func (q *Q) TagCoverage(ctx context.Context) (*TagCoverage, error) {
+	const base = `FROM team_fights WHERE kind = 'teamfight' AND result = 'lost' AND p_win >= ?`
+	c := &TagCoverage{ByTag: []TagCount{}}
+	if err := q.DB.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE tags <> '') `+base, ShouldWinP).
+		Scan(&c.ShouldWinLost, &c.Tagged); err != nil {
+		return nil, err
+	}
+	rows, err := q.DB.QueryContext(ctx, `SELECT tag, count(*) FROM (SELECT unnest(string_split(tags, ',')) AS tag `+base+
+		` AND tags <> '') GROUP BY tag ORDER BY 2 DESC`, ShouldWinP)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tc TagCount
+		if err := rows.Scan(&tc.Tag, &tc.Count); err != nil {
+			return nil, err
+		}
+		tc.Label = fights.TagLabel[tc.Tag]
+		if c.ShouldWinLost > 0 {
+			tc.Share = Round(float64(tc.Count)/float64(c.ShouldWinLost), 3)
+		}
+		c.ByTag = append(c.ByTag, tc)
+	}
+	if c.ShouldWinLost > 0 {
+		c.Share = Round(float64(c.Tagged)/float64(c.ShouldWinLost), 3)
+	}
+	return c, rows.Err()
 }
 
 func (q *Q) ModelInfo(ctx context.Context, m *model.Model) (*ModelInfo, error) {
@@ -1164,6 +1204,9 @@ func (q *Q) ModelInfo(ctx context.Context, m *model.Model) (*ModelInfo, error) {
 	}
 	if m != nil {
 		mi.Metrics, mi.Features, mi.Coef, mi.Labels = m.Metrics, m.Features, m.Coef, m.Labels
+	}
+	if mi.Coverage, err = q.TagCoverage(ctx); err != nil {
+		return nil, err
 	}
 	return mi, nil
 }

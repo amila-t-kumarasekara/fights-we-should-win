@@ -93,6 +93,13 @@ export default function Coach() {
           and <span className="mono">FWS_LLM_API_KEY</span> for any OpenAI-compatible endpoint, then restart the server. Every other screen works without it, and the same tools are available to any MCP client at <span className="mono">/mcp</span>.
         </div>
       )}
+      {!disabled && (
+        <div className="note" style={{ marginTop: 0, marginBottom: 10 }}>
+          Data notice: to answer, the agent sends your question and the tool results it reads (fight rows, team and player names from the GRID
+          data) to {meta?.agent?.provider === "openai" ? "the configured OpenAI-compatible endpoint" : "the Anthropic API"}. The GRID data is licensed
+          for this hackathon only; use a provider account whose data-retention settings you have checked, or a local model.
+        </div>
+      )}
       <div className="card chat">
         <div className="msgs">
           {msgs.length === 0 && (

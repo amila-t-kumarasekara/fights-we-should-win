@@ -154,3 +154,34 @@ td.num, th.num { text-align: right; }
 .insights { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 .tabs { display: flex; gap: 4px; }
 .tabs button.on { background: var(--blue-soft); border-color: var(--blue); }
+
+/* Printed opponent brief: light paper colors, no navigation or controls, grids kept
+   side by side (the narrow-screen rule would otherwise stack them), cards not split. */
+.print-only { display: none; }
+@media print {
+  @page { size: A4 landscape; margin: 12mm; }
+  :root {
+    --bg: #fff; --panel: #fff; --panel-2: #f1f3f6; --line: #cfd6df;
+    --text: #111; --muted: #4a5563; --faint: #6b7584;
+    --good: #0d8a55; --bad: #c62828; --accent: #a86b00; --accent-soft: #fff3d6;
+    color-scheme: light;
+  }
+  body { background: #fff; font-size: 11px; }
+  .topbar, .no-print, button { display: none !important; }
+  .print-only { display: block; }
+  main { padding: 0; max-width: none; }
+  .page-head { margin-bottom: 8px; }
+  .grid { gap: 8px; }
+  .cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+  .cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; }
+  .card { padding: 10px; break-inside: avoid; box-shadow: none; }
+  .stat .v { font-size: 22px; }
+  .stat.hero { background: var(--panel); }
+  .chip, .chip.tag, .chip.blue, .chip.red, .chip.won, .chip.lost { color: var(--text); background: #fff; }
+  td { padding: 5px 8px; border-bottom-color: var(--line); }
+  tr.click:hover td { background: none; }
+  .map-wrap { max-width: 260px; margin: 0 auto; }
+  .map-wrap, .pbar, .legend i, .bar i { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  a { text-decoration: none; }
+}
