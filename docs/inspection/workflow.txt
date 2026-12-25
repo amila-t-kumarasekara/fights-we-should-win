@@ -1,0 +1,30 @@
+01   Reproduce the original inspection on a source copy
+inspect.sh before/project MatchPrep.xml before/reports -v2
+Starting up IntelliJ IDEA 2026.3.1 (build IU-263.8311.190)…done.
+Inspecting with the 'MatchPrep' profile
+Analyzing code in …/src/study.ts
+PointlessBooleanExpressionJS in study.ts   1
+Other inspection categories   6
+02   Test the suggested simplification in isolation
+record.consent !== true   ->   !record.consent
+node --test --test-reporter=spec study.test.mjs
+✔ All four assignments balance order and case difficulty (2.951375ms)
+✖ Malformed consent must fail even for a verified code (1.047916ms)
+✔ Score raw answers, exclude interrupted sessions and refuse duplicate, unassigned or invalid files (1.315292ms)
+Rejected change   Missing expected exception
+03   Verify the shipped guard for untrusted JSON
+function hasConsent(value: unknown): value is true {
+  return value === true;
+}
+node --test --test-reporter=spec study.test.mjs
+✔ All four assignments balance order and case difficulty (2.804959ms)
+✔ Malformed consent must fail even for a verified code (1.266958ms)
+✔ Score raw answers, exclude interrupted sessions and refuse duplicate, unassigned or invalid files (0.4745ms)
+04   Inspect the current source
+inspect.sh after/project MatchPrep.xml after/reports -v2
+Starting up IntelliJ IDEA 2026.3.1 (build IU-263.8311.190)…done.
+Inspecting with the 'MatchPrep' profile
+Analyzing code in …/src/study.ts
+PointlessBooleanExpressionJS in study.ts   0
+Other inspection categories   5
+Reports saved in .cache/idea-review-z2f5ctl7

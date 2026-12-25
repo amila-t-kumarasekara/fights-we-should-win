@@ -1,305 +1,95 @@
-// Typed client for the Go REST API (internal/query is the source of truth).
+// Typed client for the Go REST API.
 
-export interface Scope {
-  league?: string;
-  split?: string;
-  year?: string;
-  last_n?: number;
+export interface Reason { feature: string; label: string; value: number; contrib: number }
+
+export interface FightRow {
+  fight_id: string; game_id: string; series_id: string; game_no: number;
+  league: string; event: string; stage: string; date: string;
+  team_id: string; team_name: string; opp_id: string; opp_name: string; side: "blue" | "red";
+  kind: string; t_start: number; t_end: number; zone: string; x: number; y: number;
+  p_win: number; won: boolean | null; kills_for: number; kills_against: number;
+  tags: string[]; game_won: boolean; should_win: boolean; reasons?: Reason[];
 }
 
 export interface TeamSummary {
-  team_id: string;
-  name: string;
-  leagues: string;
-  series: number;
-  games: number;
-  fights: number;
-  won: number;
-  lost: number;
-  win_rate: number;
-  expected_wins: number;
-  fpae: number;
-  fpae_per_game: number;
-  should_win_lost: number;
-  favored: number;
-  last_played: string;
-}
-
-export interface FightRow {
-  fight_id: string;
-  series_id: string;
-  game_id: string;
-  game_no: number;
-  date: string;
-  league: string;
-  split: string;
-  stage: string;
-  team_id: string;
-  team_name: string;
-  opponent_id: string;
-  opponent_name: string;
-  side: "blue" | "red";
-  minute: number;
-  zone: string;
-  zone_label: string;
-  kind: string;
-  p_win: number;
-  result: "won" | "lost" | "even";
-  kills_for: number;
-  kills_against: number;
-  gold_lead_k: number;
-  objectives_for: string;
-  objectives_against: string;
-  objective_up: string;
-  tags: string[];
-  tag_labels: string[];
-  won_game: boolean;
-  should_win: boolean;
-  cx: number;
-  cy: number;
-}
-
-export interface FightPage {
-  total: number;
-  fights: FightRow[];
-}
-
-export interface Contribution {
-  feature: string;
-  label: string;
-  value: number;
-  logit: number;
-}
-
-export interface KillEvent {
-  seq: number;
-  t: number;
-  killer_id: string;
-  killer: string;
-  killer_champion: string;
-  killer_side: string;
-  victim_id: string;
-  victim: string;
-  victim_champion: string;
-  victim_side: string;
-  assists: string[];
-  kx: number;
-  ky: number;
-  vx: number;
-  vy: number;
-}
-
-export interface PlayerInFight {
-  player_id: string;
-  name: string;
-  champion: string;
-  side: "blue" | "red";
-  joined_t: number;
-  pre_x: number;
-  pre_y: number;
-  net_worth: number;
-  level: number;
-  ult_ready: boolean;
-  hp_pct: number;
-  died: boolean;
-  died_t: number;
-  kills: number;
-  near_at_start: boolean;
-}
-
-export interface SideInfo {
-  team_id: string;
-  name: string;
-  kills: number;
-  objectives: string;
-  score: number;
-  p_win: number;
-  tags: string[];
-  tag_labels: string[];
-}
-
-export interface FightDetail {
-  fight_id: string;
-  series_id: string;
-  game_id: string;
-  game_no: number;
-  date: string;
-  league: string;
-  split: string;
-  stage: string;
-  t_start: number;
-  t_end: number;
-  cx: number;
-  cy: number;
-  zone: string;
-  zone_label: string;
-  kind: string;
-  outcome: "blue" | "red" | "even";
-  objective_up: string;
-  blue: SideInfo;
-  red: SideInfo;
-  model_version: string;
-  contributions: Contribution[];
-  features: Record<string, number>;
-  kills: KillEvent[];
-  players: PlayerInFight[];
-  objectives: { t: number; type: string; side: string; x: number; y: number }[] | null;
-  game_winner_team_id: string;
-  prev_fight_id?: string;
-  next_fight_id?: string;
-  thresholds: Record<string, number>;
+  team_id: string; name: string; leagues: string[]; series: number; games: number;
+  fights: number; wins: number; win_rate: number; expected_wins: number; fpae: number;
+  fpae_per_10: number; favored: number; should_win_lost: number; favored_loss_rate: number; last_played: string;
 }
 
 export interface Bucket {
-  key: string;
-  label: string;
-  fights: number;
-  won: number;
-  win_rate: number;
-  expected_wins: number;
-  fpae: number;
-  should_win_lost: number;
-  share: number;
-  league_share?: number;
-  league_win_rate?: number;
+  key: string; fights: number; wins: number; win_rate: number; expected_wins: number; fpae: number;
+  favored: number; should_win_lost: number; share: number; league_share: number; league_win_rate: number;
 }
 
-export interface TagCount {
-  tag: string;
-  label: string;
-  count: number;
-  share: number;
-}
-
-export interface HeatPoint {
-  fight_id: string;
-  x: number;
-  y: number;
-  result: string;
-  p_win: number;
-}
+export interface TagCount { tag: string; label: string; count: number; share: number; league_share: number }
 
 export interface SeriesPoint {
-  series_id: string;
-  date: string;
-  opponent: string;
-  games: number;
-  fights: number;
-  fights_per_game: number;
-  fpae: number;
-  win_rate: number;
+  series_id: string; date: string; event: string; opponent: string; games: number; fights: number;
+  fights_per_game: number; wins: number; fpae: number; should_win_lost: number;
 }
 
-export interface Baseline {
-  teams: number;
-  games: number;
-  fights: number;
-  fights_per_game: number;
-  blue_win_rate: number;
-  favored_win_rate: number;
-  should_win_lost_per_game: number;
-  fpae_per_game_sd: number;
-  by_zone: Bucket[];
-  by_minute: Bucket[];
-  by_gold_state: Bucket[];
+export interface Baselines {
+  teams: number; games: number; fights: number; fights_per_game: number;
+  favored_win_rate: number; favored_loss_rate: number; fpae_per_10_stddev: number;
+  by_zone: Bucket[]; by_minute: Bucket[]; top_fpae: TeamSummary[]; bottom_fpae: TeamSummary[];
 }
 
 export interface Profile {
-  team: TeamSummary;
-  scope: Scope;
-  by_zone: Bucket[];
-  by_minute: Bucket[];
-  by_gold_state: Bucket[];
-  loss_tags: TagCount[] | null;
-  heat: HeatPoint[] | null;
-  trend: SeriesPoint[] | null;
-  picks: { champion: string; games: number; win_rate: number }[] | null;
-  league_baseline: Baseline;
-  fights_per_game: number;
-  top_should_win: FightRow[];
+  team: TeamSummary; by_zone: Bucket[]; by_minute: Bucket[]; should_win_loss_tags: TagCount[];
+  trend: SeriesPoint[] | null; top_should_win: FightRow[]; insights: string[]; league?: Baselines;
 }
 
-export interface Report {
-  opponent: Profile;
-  us?: TeamSummary;
-  head_to_head?: { series: number; fights: number; our_wins: number; our_fpae: number; recent: FightRow[] | null };
-  fpae_rank: number;
-  league_teams: number;
-  insights: string[] | null;
+export interface PlayerRef { slot: number; player_id: string; name: string; champion: string; side: string; team_id: string }
+export interface KillEvent { t: number; killer: number; victim: number; assists: number[]; kx: number; ky: number; vx: number; vy: number }
+export interface FramePlayer { s: number; x: number; y: number; a: boolean; hp: number; nw: number; lv: number; u: boolean }
+export interface Frame { t: number; p: FramePlayer[] }
+export interface Participant { slot: number; kills: number; deaths: number; assists: number; arrival_t: number; near_at_start: boolean; net_worth: number }
+export interface ObjectiveRow { t: number; type: string; subtype: string; side: string; x: number; y: number }
+
+export interface FightDetail extends FightRow {
+  nearby_deaths:number;
+  blue_name: string; red_name: string; blue_id: string; red_id: string; p_win_blue: number;
+  outcome: "blue" | "red" | "even"; tags_blue: string[]; tags_red: string[]; obj_blue: string[]; obj_red: string[];
+  players: PlayerRef[]; kills: KillEvent[]; participants: Participant[]; frames: Frame[] | null;
+  objectives: ObjectiveRow[] | null; features: Record<string, number>; all_reasons: Reason[];
+  game_minute: number; explanation: string; tag_labels: Record<string, string>;
 }
 
-export interface Split {
-  league: string;
-  split: string;
-  series: number;
-  first: string;
-  last: string;
+export interface HeatPoint { fight_id: string; x: number; y: number; won: boolean | null; p_win: number; minute: number }
+export interface ChampCount { champion: string; count: number }
+
+export interface OpponentReport {
+  by_gold_state: Bucket[]; fpae_rank: number; league_teams: number; rank_league: string;
+  profile: Profile; last_n: number; heat: HeatPoint[] | null; picks: ChampCount[]; bans: ChampCount[];
+  steals: FightRow[]; throws: FightRow[]; summary: string[];
+  head_to_head?: { fights: number; opponent_wins: number; opponent_fpae: number; recent: FightRow[]; our_team: string; our_team_id: string };
 }
 
-export interface CalBin {
-  bin: string;
-  n: number;
-  mean_p: number;
-  win_rate: number;
-  gap: number;
-}
-
-export interface ModelMetrics {
-  model: string;
-  n: number;
-  log_loss: number;
-  brier: number;
-  auc: number;
-  max_calibration_gap: number;
-  calibration: CalBin[];
-}
+export interface CalBin { lo: number; hi: number; n: number; mean_p: number; win_rate: number }
+export interface Metrics { log_loss: number; brier: number; auc: number; n: number }
 
 export interface Meta {
-  model: {
-    version: string;
-    fights: number;
-    teamfights: number;
-    games: number;
-    series: number;
-    metrics?: {
-      C: number;
-      train_fights: number;
-      oof?: ModelMetrics;
-      oof_gold_only?: ModelMetrics;
-      heldout?: ModelMetrics;
-      heldout_gold_only?: ModelMetrics;
-      gate2_beats_baseline?: boolean;
-      gate2_calibrated?: boolean;
-    };
-    features?: string[];
-    coef?: number[];
-    labels?: Record<string, string>;
-    tag_coverage?: { should_win_lost: number; tagged: number; share: number; by_tag: TagCount[] };
-  };
-  agent_enabled: boolean;
-  agent?: { enabled: boolean; provider?: string; model?: string };
-  should_win_p: number;
+  model_version: string; features: string[]; labels: Record<string, string>;
+  holdout: { temporal?: {cutoff:string;train_series:number;test_series:number;model:Metrics;gold_only:Metrics}; model: Metrics; gold_only: Metrics; oof: Metrics; calibration: CalBin[]; max_calibration_gap: number };
+  trained_on: { fights: number; series: number };
+  counts: Record<string, number>; leagues: string[];
+  events: { event: string; league: string; year: number; series: number }[];
+  should_win_p: number; review_tags: Record<string,number>; tag_labels: Record<string, string>;
 }
 
-export interface CoachAnswer {
-  text: string;
-  citations: string[];
-  tool_calls: { name: string; input: unknown; error?: string; ms: number }[];
-  provider: string;
-  model: string;
-}
+export interface ToolCall { name: string; input: unknown; ok: boolean; summary: string; ms: number }
+export interface AgentAnswer { text: string; citations: string[]; tool_calls: ToolCall[]; model: string; stop_note?: string }
 
-function qs(params: Record<string, string | number | boolean | undefined>): string {
-  const u = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== "" && v !== false && v !== 0) u.set(k, String(v));
-  }
-  const s = u.toString();
-  return s ? "?" + s : "";
+declare global {
+  interface Window {practiceRequest?:(path:string,options?:RequestInit)=>Promise<Response>}
+}
+export function request(path:string,options?:RequestInit){
+  return window.practiceRequest?window.practiceRequest(path,options):fetch(path,options);
 }
 
 async function get<T>(path: string): Promise<T> {
-  const r = await fetch(path);
+  const r = await request(path);
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
     throw new Error(body.error || `${r.status} ${r.statusText}`);
@@ -307,23 +97,28 @@ async function get<T>(path: string): Promise<T> {
   return r.json();
 }
 
-const scopeQ = (s: Scope) => ({ league: s.league, split: s.split, year: s.year, lastN: s.last_n });
+const qs = (p: object) => {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(p as Record<string, unknown>)) if (v !== undefined && v !== "" && v !== false && v !== 0) u.set(k, String(v));
+  const s = u.toString();
+  return s ? `?${s}` : "";
+};
+
+export interface Scope { year?: number; event?: string; league?: string; lastN?: number }
 
 export const api = {
-  meta: () => get<Meta>("/api/meta"),
-  splits: () => get<Split[]>("/api/splits"),
-  teams: (s: Scope, name?: string) => get<TeamSummary[]>("/api/teams" + qs({ ...scopeQ(s), name })),
-  team: (id: string, s: Scope) => get<TeamSummary>(`/api/teams/${id}` + qs(scopeQ(s))),
-  fights: (id: string, s: Scope, f: Record<string, string | number | boolean | undefined>) =>
-    get<FightPage>(`/api/teams/${id}/fights` + qs({ ...scopeQ(s), ...f })),
-  profile: (id: string, s: Scope) => get<Profile>(`/api/teams/${id}/profile` + qs(scopeQ(s))),
-  report: (id: string, vs: string, s: Scope) => get<Report>(`/api/teams/${id}/report` + qs({ ...scopeQ(s), vs })),
+  meta: () => get<{ meta: Meta; agent: boolean; provider?:string; agent_model?:string }>("/api/meta"),
+  teams: (p: { league?: string; year?: number; event?: string; q?: string } = {}) => get<TeamSummary[]>(`/api/teams${qs(p)}`),
+  fights: (team: string, p: Scope & { shouldWin?: boolean; outcome?: string; zone?: string; tag?: string; opp?: string; sort?: string; limit?: number; minP?: number; maxP?: number }) =>
+    get<FightRow[]>(`/api/teams/${team}/fights${qs(p)}`),
+  profile: (team: string, s: Scope) => get<Profile>(`/api/teams/${team}/profile${qs(s)}`),
+  report: (team: string, vs?: string, lastN?: number) => get<OpponentReport>(`/api/teams/${team}/report${qs({ vs, lastN })}`),
   fight: (id: string) => get<FightDetail>(`/api/fights/${id}`),
-  coach: async (question: string, history: { role: string; text: string }[], team: string): Promise<CoachAnswer> => {
-    const r = await fetch("/api/coach", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, history, team }),
+  fanFight: () => get<FightDetail>("/api/fan/fight"),
+  ask: async (question: string, history: { role: string; text: string }[], team: string, opponent: string): Promise<AgentAnswer> => {
+    const r = await fetch("/api/agent/ask", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, history, team, opponent }),
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || `${r.status}`);
@@ -332,11 +127,27 @@ export const api = {
 };
 
 // ---------- formatting ----------
-
-export const pct = (v: number, d = 0) => `${(100 * v).toFixed(d)}%`;
+export const pct = (v: number, d = 0) => `${(v * 100).toFixed(d)}%`;
 export const signed = (v: number, d = 1) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}`;
-export const mmss = (s: number) => {
-  const m = Math.floor(s / 60);
-  const ss = Math.floor(s % 60);
-  return `${m}:${ss.toString().padStart(2, "0")}`;
+export const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+export const zoneName = (z: string) => z.replace(/_/g, " ");
+export const shortDate = (s: string) => new Date(s).toLocaleDateString(undefined, { timeZone:"UTC", month: "short", day: "numeric", year: "numeric" });
+
+export type Results = {games: number; wins: number; losses: number; even: number};
+export type Example = {id: string; date: string; game: number; zone: string; time: number; won: boolean | null};
+export type Pattern = Results & {name: string; examples: Example[]};
+export type Meeting = {id: string; date: string};
+export type Advice = {title: string; evidence: string; action: string; examples: Example[]};
+export type Rotation={date:string;game:number;side:string;nearby:number|null;secured:boolean;route:{x:number;y:number;mark:number;zone:string}[]|null};
+export type Scout = Results & {
+  rotations:Rotation[]|null;
+  series: number; patches: string[]; meetings: Meeting[]; target?: Meeting;
+  actual?: Results & {picks: string[]; bans: string[]; against: string[]; first: boolean; examples: Example[] | null};
+  openers: Pattern[]; first: Pattern[]; picks: Pattern[]; bans: Pattern[];
+  pairs: Pattern[]; players: Pattern[]; zones: Pattern[]; advice: Advice[];
 };
+export const champions = () => get<string[]>("/api/champions");
+export const scouting = (opponent: string, filter: object) =>
+  get<Scout>(`/api/teams/${opponent}/scout${qs(filter)}`);
+export const draftPool = (team:string, vs:string, game:number) =>
+  get<import("./planner").Pool>(`/api/teams/${team}/draft${qs({vs,game})}`);

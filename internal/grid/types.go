@@ -1,13 +1,11 @@
-// Package grid reads GRID League of Legends series feeds (.jsonl.zst) and
-// replays them into per-game state, emitting normalized records.
+// Package grid reads GRID League of Legends event feeds (.jsonl.zst) and
+// replays them into per-game state. Only the fields the fight engine needs
+// are decoded; pointer fields distinguish "absent from a partial state"
+// from "present with a zero value".
 package grid
 
-import (
-	"encoding/json"
-	"time"
-)
+import "time"
 
-// Envelope is one line of a GRID feed.
 type Envelope struct {
 	ID             string    `json:"id"`
 	OccurredAt     time.Time `json:"occurredAt"`
@@ -16,57 +14,37 @@ type Envelope struct {
 	Events         []Event   `json:"events"`
 }
 
-// Event is one GRID event. Only the fields used by the replay are decoded.
 type Event struct {
 	ID                string       `json:"id"`
 	Type              string       `json:"type"`
-	Actor             Ref          `json:"actor"`
 	Action            string       `json:"action"`
-	Target            Ref          `json:"target"`
+	Actor             Entity       `json:"actor"`
+	Target            Entity       `json:"target"`
 	SeriesState       *SeriesState `json:"seriesState"`
 	SeriesStateDelta  *SeriesState `json:"seriesStateDelta"`
 	IncludesFullState bool         `json:"includesFullState"`
 }
 
-// Ref is the actor or target of an event.
-type Ref struct {
-	Type       string          `json:"type"`
-	ID         string          `json:"id"`
-	StateDelta json.RawMessage `json:"stateDelta"`
+type Entity struct {
+	Type  string       `json:"type"`
+	ID    string       `json:"id"`
+	State *EntityState `json:"state"`
 }
 
-// SeriesState is a (possibly partial) series state.
-type SeriesState struct {
-	ID       string      `json:"id"`
-	Valid    *bool       `json:"valid"`
-	Finished *bool       `json:"finished"`
-	Games    []GameState `json:"games"`
+// EntityState covers the parts of actor/target state we read: a player's
+// team and position at the moment of the event.
+type EntityState struct {
+	Name   string           `json:"name"`
+	TeamID string           `json:"teamId"`
+	Side   string           `json:"side"`
+	Game   *EntityGameState `json:"game"`
+	// For NPC targets.
+	Type     string `json:"type"`
+	Position *Pos   `json:"position"`
 }
 
-type Clock struct {
-	CurrentSeconds *float64 `json:"currentSeconds"`
-	Ticking        *bool    `json:"ticking"`
-}
-
-type GameState struct {
-	ID                  string        `json:"id"`
-	SequenceNumber      *int          `json:"sequenceNumber"`
-	Started             *bool         `json:"started"`
-	Finished            *bool         `json:"finished"`
-	StartedAt           *time.Time    `json:"startedAt"`
-	Clock               *Clock        `json:"clock"`
-	Teams               []TeamState   `json:"teams"`
-	NonPlayerCharacters []NPCState    `json:"nonPlayerCharacters"`
-	Structures          []StructState `json:"structures"`
-	DraftActions        []DraftAction `json:"draftActions"`
-}
-
-type TeamState struct {
-	ID      string        `json:"id"`
-	Name    *string       `json:"name"`
-	Side    *string       `json:"side"`
-	Won     *bool         `json:"won"`
-	Players []PlayerState `json:"players"`
+type EntityGameState struct {
+	Position *Pos `json:"position"`
 }
 
 type Pos struct {
@@ -74,7 +52,66 @@ type Pos struct {
 	Y float64 `json:"y"`
 }
 
-type Character struct {
+type SeriesState struct {
+	ID       string       `json:"id"`
+	Valid    *bool        `json:"valid"`
+	Finished *bool        `json:"finished"`
+	Teams    []SeriesTeam `json:"teams"`
+	Games    []GameState  `json:"games"`
+}
+
+type SeriesTeam struct {
+	ID      string         `json:"id"`
+	Name    *string        `json:"name"`
+	Players []SeriesPlayer `json:"players"`
+}
+
+type SeriesPlayer struct {
+	ID               string `json:"id"`
+	KillAssistsGiven *int   `json:"killAssistsGiven"`
+}
+
+type GameState struct {
+	ID                  string        `json:"id"`
+	Started             *bool         `json:"started"`
+	Finished            *bool         `json:"finished"`
+	StartedAt           *time.Time    `json:"startedAt"`
+	Clock               *Clock        `json:"clock"`
+	Teams               []GameTeam    `json:"teams"`
+	NonPlayerCharacters []NPC         `json:"nonPlayerCharacters"`
+	DraftActions        []DraftAction `json:"draftActions"`
+	Duration            *string       `json:"duration"`
+}
+
+type Clock struct {
+	CurrentSeconds *float64 `json:"currentSeconds"`
+	Ticking        *bool    `json:"ticking"`
+}
+
+type GameTeam struct {
+	ID       string        `json:"id"`
+	Name     *string       `json:"name"`
+	Side     *string       `json:"side"`
+	Won      *bool         `json:"won"`
+	NetWorth *float64      `json:"netWorth"`
+	Players  []PlayerState `json:"players"`
+}
+
+type PlayerState struct {
+	ID               string      `json:"id"`
+	Name             *string     `json:"name"`
+	Character        *Ref        `json:"character"`
+	Position         *Pos        `json:"position"`
+	NetWorth         *float64    `json:"netWorth"`
+	Alive            *bool       `json:"alive"`
+	CurrentHealth    *float64    `json:"currentHealth"`
+	MaxHealth        *float64    `json:"maxHealth"`
+	Abilities        []Ability   `json:"abilities"`
+	Objectives       []Objective `json:"objectives"`
+	KillAssistsGiven *int        `json:"killAssistsGiven"`
+}
+
+type Ref struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
@@ -84,53 +121,22 @@ type Ability struct {
 	Ready *bool  `json:"ready"`
 }
 
-type ObjectiveState struct {
+type Objective struct {
 	ID              string `json:"id"`
 	Type            string `json:"type"`
 	CompletionCount *int   `json:"completionCount"`
 }
 
-type PlayerState struct {
-	ID               string           `json:"id"`
-	Name             *string          `json:"name"`
-	Character        *Character       `json:"character"`
-	NetWorth         *float64         `json:"netWorth"`
-	Position         *Pos             `json:"position"`
-	Alive            *bool            `json:"alive"`
-	CurrentHealth    *float64         `json:"currentHealth"`
-	MaxHealth        *float64         `json:"maxHealth"`
-	ExperiencePoints *float64         `json:"experiencePoints"`
-	Abilities        []Ability        `json:"abilities"`
-	Objectives       []ObjectiveState `json:"objectives"`
-	KillAssistsGiven *int             `json:"killAssistsGiven"`
-}
-
-type NPCState struct {
-	ID       string  `json:"id"`
-	Type     *string `json:"type"`
-	Side     *string `json:"side"`
-	Alive    *bool   `json:"alive"`
-	Position *Pos    `json:"position"`
-}
-
-type StructState struct {
-	ID        string  `json:"id"`
-	Type      *string `json:"type"`
-	Side      *string `json:"side"`
-	TeamID    *string `json:"teamId"`
-	Destroyed *bool   `json:"destroyed"`
-	Position  *Pos    `json:"position"`
+type NPC struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Alive    *bool  `json:"alive"`
+	Position *Pos   `json:"position"`
 }
 
 type DraftAction struct {
-	ID             string `json:"id"`
 	SequenceNumber int    `json:"sequenceNumber"`
 	Type           string `json:"type"`
-	Drafter        struct {
-		ID string `json:"id"`
-	} `json:"drafter"`
-	Draftable struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"draftable"`
+	Drafter        Ref    `json:"drafter"`
+	Draftable      Ref    `json:"draftable"`
 }

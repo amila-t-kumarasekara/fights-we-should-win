@@ -10,11 +10,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/amilak/fights-we-should-win/internal/mcpserver"
+	"fws/internal/tools"
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 func clearEnv(t *testing.T) {
-	for _, k := range []string{"FWS_LLM_PROVIDER", "FWS_LLM_MODEL", "FWS_MODEL", "FWS_LLM_BASE_URL",
+	for _, k := range []string{"FWS_LLM_PROVIDER", "FWS_LLM_MODEL", "FWS_AGENT_MODEL", "FWS_AGENT", "FWS_MODEL", "FWS_LLM_BASE_URL",
 		"FWS_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		t.Setenv(k, "")
 	}
@@ -60,12 +61,12 @@ func TestConfigFromEnv(t *testing.T) {
 }
 
 // fakeTools is a one-tool registry that records its input.
-func fakeTools(got *json.RawMessage) []mcpserver.Tool {
-	return []mcpserver.Tool{{
+func fakeTools(got *json.RawMessage) []tools.Tool {
+	return []tools.Tool{{
 		Name:        "find_fights",
 		Description: "find fights",
-		Schema:      map[string]any{"type": "object", "properties": map[string]any{"team": map[string]any{"type": "string"}}, "required": []string{"team"}},
-		Run: func(_ context.Context, raw json.RawMessage) (any, error) {
+		Schema:      &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{"team": {Type: "string"}}, Required: []string{"team"}},
+		Call: func(_ context.Context, raw json.RawMessage) (any, error) {
 			*got = raw
 			return map[string]any{"total": 1, "fights": []map[string]any{{"fight_id": "3000374-g4-10", "p_win": 0.94}}}, nil
 		},
@@ -93,7 +94,7 @@ func TestOpenAICompatibleLoop(t *testing.T) {
 				"tool_calls":[{"id":"call_1","type":"function","function":{"name":"find_fights","arguments":"{\"team\":\"Cloud9 Kia\"}"}}]}}]}`)
 			return
 		}
-		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Your most favored loss was [3000374-g4-10] at 94%."}}]}`)
+		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Your most favored loss was [fight:3000374-g4-10] at 94%."}}]}`)
 	}))
 	defer srv.Close()
 
@@ -146,5 +147,18 @@ func TestOpenAIErrorSurfaces(t *testing.T) {
 	_, err := New(newOpenAI(srv.URL, "", "m"), fakeTools(&got)).Ask(context.Background(), nil, "q", "")
 	if err == nil || !strings.Contains(err.Error(), "invalid api key") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestProviderOptOut(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("ANTHROPIC_API_KEY", "unused")
+	t.Setenv("FWS_MODEL", "model/model.json")
+	if c, ok, err := ConfigFromEnv(); err != nil || !ok || c.Model == "model/model.json" {
+		t.Fatalf("fight model path used as API model: %v", err)
+	}
+	t.Setenv("FWS_AGENT", "off")
+	if _, ok, err := ConfigFromEnv(); ok || err != nil {
+		t.Fatal("FWS_AGENT=off must override all credentials")
 	}
 }

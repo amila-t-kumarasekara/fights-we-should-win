@@ -1,21 +1,26 @@
-# Guidelines for Junie and other agents in this repo
+# Junie guidelines: Fights We Should Win
 
-## Never commit the data
-- The GRID data clone lives at `$STL_DATA_DIR` (default `../stl-hackathon-2026-grid-starter`), outside this repo.
-- Never add `.zst`, `.jsonl`, `.duckdb`, `.parquet`, `.cache/`, CSV extracts, `meta/` copies or `training/model.json`.
-- Check staged files with `git diff --cached --name-only`; don't `git add -A` blindly. The pre-commit hook is `scripts/check-no-data.sh`.
+LoL teamfight analytics: Go (ingest, fight engine, API, MCP, agent), Python (offline training), React/TypeScript (web).
+
+## Data rules (most important)
+- The GRID data lives in `../stl-hackathon-2026-grid-starter` (env `STL_DATA_DIR`). **Never** copy, decompress into, or commit any of it in this repo: no `.zst`, `.jsonl`, `meta/` copies, `.duckdb`, extracts or caches. The cache is `.cache/fws.duckdb` (gitignored).
+- Check staged files before every commit (`git diff --cached --name-only`, `make check-data`). Never `git add -A` blindly.
+- Only code, `model/model.json` (coefficients), screenshots and aggregate charts may be committed.
+- Stream feeds; don't decompress whole files. To learn the schema, read a few envelopes of one file.
 
 ## Layout
-- Go: `cmd/{ingest,fights,api,mcp}`, `internal/{grid,store,fights,model,query,mcpserver,agent}`.
-- All numbers shown anywhere come from `internal/query`; add new metrics there so the API, MCP tools and coach agent stay consistent.
-- Python is training-only (`training/train.py`); the Go scorer reads `model.json`.
-- Web: `web/` (React + TS + Vite). Types in `web/src/api.ts` mirror `internal/query`.
+- `internal/grid`: feed replay into per-second snapshots. `internal/fights`: detection, features, tags (feature order must match `training/train.py`).
+- `internal/query`: the single read layer for the REST API (`cmd/api`), MCP (`internal/mcpserver`, `cmd/mcp`) and the agent (`internal/agent`). Add metrics here, never in handlers.
+- `internal/tools`: tool definitions shared by MCP and the agent.
+- `web/src`: React app (hash routes in `App.tsx`; pages in `pages/`; hand-drawn SVG in `components/`).
 
-## Commands
-- `make pipeline` rebuilds the cache; `make test`; `make serve`; `make web`.
-- MCP over stdio: `./bin/mcp`; over HTTP: `/mcp` on the API server.
+## Build and test
+- `make data` (ingest + score), `make run` (http://localhost:8080), `make web`, `make train`.
+- `go test ./...`: tests that need the local cache or data skip themselves when it's absent.
+- `npm --prefix web run build` must type-check cleanly.
+- Use `go -C`, `npm --prefix`, `uv run --project` and absolute paths rather than `cd` (the developer's shell wraps `cd`).
 
 ## Conventions
-- Fight ids look like `3000374-g4-10` (series, game, fight number). Agents must cite them.
-- Thresholds live in `internal/fights.DefaultParams`; document any change in `docs/methodology.md`.
-- Log notable agent work in `docs/ai-workflow.md`.
+- Every number shown to a coach must come from `internal/query`; the agent may only state numbers returned by tools.
+- Location features must use pre-fight positions, never the kill centroid (that leaks the outcome; see `docs/methodology.md`).
+- Log every agent session (task, agent, what was right, what was fixed) in `docs/ai-workflow.md`.

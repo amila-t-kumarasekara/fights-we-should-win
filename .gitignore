@@ -2,18 +2,36 @@
 stl-hackathon-2026-grid-starter/
 *.zst
 *.jsonl
+# Decompressed copies or extracts built from the data
 *.parquet
 *.sqlite
 *.duckdb
 *.duckdb.wal
 .cache/
-# derived exports built from the data
 training/*.csv
-training/.venv/
-# build output
+training/out/
+
+# build / tooling
 /bin/
-web/node_modules/
+node_modules/
 web/dist/
-.env
+.venv/
+__pycache__/
 .DS_Store
+.env
+
+# JetBrains: commit the shared .idea config, not personal state
+.idea/workspace.xml
+.idea/shelf/
+.idea/usage.statistics.xml
+.idea/dataSources.local.xml
+.idea/**/dataSources/
+.idea/httpRequests/
+
+*.tsbuildinfo
+
+# Earlier training artifacts and local development state
 training/model.json
+.env.*
+.claude/
+*.wal

@@ -25,7 +25,14 @@ func (p *anthropicProvider) Start(system string, tools []ToolDef, history []Turn
 	s := &anthropicSession{p: p, system: system}
 	for _, t := range tools {
 		props, _ := t.Schema["properties"].(map[string]any)
-		req, _ := t.Schema["required"].([]string)
+		var req []string
+		if keys, ok := t.Schema["required"].([]any); ok {
+			for _, key := range keys {
+				if name, ok := key.(string); ok {
+					req = append(req, name)
+				}
+			}
+		}
 		tp := anthropic.BetaToolParam{
 			Name:        t.Name,
 			Description: anthropic.String(t.Description),

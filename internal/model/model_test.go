@@ -5,21 +5,41 @@ import (
 	"testing"
 )
 
-func TestScore(t *testing.T) {
+func TestScoreContributionsSumToLogit(t *testing.T) {
 	m := &Model{
-		Features: []string{"a", "b"}, Mean: []float64{1, 0}, Scale: []float64{2, 1},
-		Coef: []float64{1, -0.5}, Intercept: 0.1,
+		Features:     []string{"a", "b", "a_x_b"},
+		Interactions: map[string][2]string{"a_x_b": {"a", "b"}},
+		Mean:         []float64{0, 1, 0},
+		Scale:        []float64{1, 2, 1},
+		Coef:         []float64{0.5, -1, 0.25},
+		Intercept:    0.1,
 	}
-	p, cs := m.Score(map[string]float64{"a": 5, "b": 1})
-	// z = 0.1 + 1*(5-1)/2 - 0.5*1 = 1.6
-	if want := 1 / (1 + math.Exp(-1.6)); math.Abs(p-want) > 1e-12 {
-		t.Fatalf("p = %v, want %v", p, want)
+	p, cs, err := m.Score(map[string]float64{"a": 2, "b": 3})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cs[0].Feature != "a" || cs[0].Logit != 2 {
-		t.Errorf("largest contribution = %+v", cs[0])
+	z := m.Intercept
+	for _, c := range cs {
+		z += c.Contrib
 	}
-	// Missing features contribute nothing.
-	if p0, _ := m.Score(map[string]float64{}); math.Abs(p0-1/(1+math.Exp(-0.1))) > 1e-12 {
-		t.Errorf("p with missing features = %v", p0)
+	if math.Abs(p-1/(1+math.Exp(-z))) > 1e-12 {
+		t.Fatalf("p %v does not match contributions", p)
+	}
+	// 0.1 + 0.5*2 - 1*(3-1)/2 + 0.25*6 = 1.6
+	if math.Abs(z-1.6) > 1e-12 {
+		t.Fatalf("logit %v, want 1.6", z)
+	}
+	if _, _, err := m.Score(map[string]float64{"a": 1}); err == nil {
+		t.Fatal("want error for missing feature")
+	}
+}
+
+func TestLoadShippedModel(t *testing.T) {
+	m, err := Load("../../model/model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Features) == 0 || m.Version == "" {
+		t.Fatal("empty model")
 	}
 }

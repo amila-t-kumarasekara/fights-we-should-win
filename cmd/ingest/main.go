@@ -1,137 +1,100 @@
-// Command ingest replays every League of Legends GRID feed once and writes
-// normalized tables into the local DuckDB cache.
+// Command ingest replays every League of Legends GRID feed in the data
+// clone, detects fights and writes normalized tables to DuckDB.
+//
+//	STL_DATA_DIR=../stl-hackathon-2026-grid-starter go run ./cmd/ingest
 package main
 
 import (
 	"context"
+	"encoding/csv"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/amilak/fights-we-should-win/internal/grid"
-	"github.com/amilak/fights-we-should-win/internal/store"
+	"fws/internal/fights"
+	"fws/internal/grid"
+	"fws/internal/mapgeo"
+	"fws/internal/store"
 )
 
+type gameMeta struct {
+	Practice                        bool
+	SeriesID, GameID, Patch, Winner string
+	GameNo                          int
+	StartedAt                       time.Time
+}
+
+type seriesRow struct {
+	ID, League, Event, Stage, Teams, File string
+	Start                                 time.Time
+}
+
+type result struct {
+	series seriesRow
+	games  []*grid.Game
+	fights map[string][]*fights.Fight
+	err    error
+}
+
 func main() {
-	dataDir := flag.String("data", grid.DataDir(), "GRID data clone (STL_DATA_DIR)")
-	dbPath := flag.String("db", store.Path(), "DuckDB output path (FWS_DB)")
+	dataDir := flag.String("data", envOr("STL_DATA_DIR", "../stl-hackathon-2026-grid-starter"), "path to the GRID data clone")
+	dbPath := flag.String("db", envOr("FWS_DB", ".cache/fws.duckdb"), "DuckDB output path")
 	workers := flag.Int("workers", runtime.NumCPU(), "parallel feed readers")
 	limit := flag.Int("limit", 0, "only ingest the first N series (0 = all)")
+	match := flag.String("match", "", "only ingest series whose teams contain this text")
+	demo := flag.Bool("demo", false, "generate fictional training games without GRID")
 	flag.Parse()
-	if err := run(*dataDir, *dbPath, *workers, *limit); err != nil {
-		log.Fatal(err)
+	if *demo {
+		if *dbPath == ".cache/fws.duckdb" {
+			log.Fatal("specify a separate -db path for demo mode")
+		}
+		must(writeDemo(*dbPath))
+		return
 	}
-}
 
-type gameMeta struct {
-	seriesID, gameNo, patch, startedAt, blue, red, winner string
-	valid                                                 bool
-}
+	t0 := time.Now()
+	series, err := readSeries(filepath.Join(*dataDir, "lol", "series.csv"))
+	must(err)
+	games, err := readGames(filepath.Join(*dataDir, "meta", "games.csv"))
+	must(err)
+	if *match != "" {
+		var keep []seriesRow
+		for _, s := range series {
+			if strings.Contains(strings.ToLower(s.Teams), strings.ToLower(*match)) {
+				keep = append(keep, s)
+			}
+		}
+		series = keep
+	}
+	if *limit > 0 && *limit < len(series) {
+		series = series[:*limit]
+	}
+	log.Printf("ingest: %d series, %d valid games in meta, data=%s", len(series), len(games), *dataDir)
 
-func run(dataDir, dbPath string, workers, limit int) error {
-	start := time.Now()
 	ctx := context.Background()
+	w, err := store.Create(ctx, *dbPath)
+	must(err)
+	must(writeTeams(w, filepath.Join(*dataDir, "meta", "teams.csv")))
 
-	series, err := grid.ReadCSV(grid.LoLPath(dataDir, "lol", "series.csv"), "")
-	if err != nil {
-		return fmt.Errorf("read series.csv (is STL_DATA_DIR right?): %w", err)
-	}
-	gamesCSV, err := grid.ReadCSV(grid.LoLPath(dataDir, "meta", "games.csv"), "lol")
-	if err != nil {
-		return err
-	}
-	teamsCSV, err := grid.ReadCSV(grid.LoLPath(dataDir, "meta", "teams.csv"), "lol")
-	if err != nil {
-		return err
-	}
-	playersCSV, err := grid.ReadCSV(grid.LoLPath(dataDir, "meta", "players.csv"), "lol")
-	if err != nil {
-		return err
-	}
-	if limit > 0 && limit < len(series) {
-		series = series[:limit]
-	}
-
-	metaGames := map[string]gameMeta{}
-	seriesTeams := map[string][2]string{}
-	seriesValid := map[string]bool{}
-	for _, g := range gamesCSV {
-		m := gameMeta{seriesID: g["series_id"], gameNo: g["game_number"], patch: g["patch"],
-			startedAt: g["started_at"], winner: g["winner_team_id"],
-			valid: strings.EqualFold(g["session_valid"], "true") && strings.EqualFold(g["finished"], "true")}
-		for _, n := range []string{"1", "2"} {
-			switch g["team"+n+"_side"] {
-			case "blue":
-				m.blue = g["team"+n+"_id"]
-			case "red":
-				m.red = g["team"+n+"_id"]
-			}
-		}
-		metaGames[g["game_id"]] = m
-		seriesTeams[m.seriesID] = [2]string{g["team1_id"], g["team2_id"]}
-		if m.valid {
-			seriesValid[m.seriesID] = true
-		}
-	}
-
-	_ = os.Remove(dbPath)
-	_ = os.Remove(dbPath + ".wal")
-	db, err := store.Open(dbPath)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, store.RawSchema); err != nil {
-		return fmt.Errorf("schema: %w", err)
-	}
-	ap, err := db.NewAppenders(ctx, "series", "teams", "players", "games", "roster", "draft",
-		"snapshots", "kills", "objectives", "npc_events")
-	if err != nil {
-		return err
-	}
-
-	for _, t := range teamsCSV {
-		if err := ap.Row("teams", t["team_id"], t["name"], t["other_names"]); err != nil {
-			return err
-		}
-	}
-	for _, p := range playersCSV {
-		if err := ap.Row("players", p["player_id"], p["name"], p["latest_team_id"]); err != nil {
-			return err
-		}
-	}
-	for _, s := range series {
-		ts := seriesTeams[s["series_id"]]
-		sched, _ := time.Parse(time.RFC3339, s["scheduled_start"])
-		if err := ap.Row("series", s["series_id"], grid.League(s["event"]), s["event"], s["stage"],
-			sched, ts[0], ts[1], seriesValid[s["series_id"]]); err != nil {
-			return err
-		}
-	}
-
-	// Replay feeds in parallel; append from this goroutine only.
-	jobs := make(chan map[string]string)
-	type result struct {
-		res *grid.SeriesResult
-		err error
-		id  string
-	}
-	results := make(chan result, workers)
+	jobs := make(chan seriesRow)
+	results := make(chan result, *workers)
 	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
+	for i := 0; i < *workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			for s := range jobs {
-				r, err := grid.ReplayFile(grid.LoLPath(dataDir, s["file"]))
-				results <- result{r, err, s["series_id"]}
+				results <- process(*dataDir, s, games)
 			}
-		})
+		}()
 	}
 	go func() {
 		for _, s := range series {
@@ -142,116 +105,311 @@ func run(dataDir, dbPath string, workers, limit int) error {
 		close(results)
 	}()
 
-	var nSeries, nGames, nMatch, nMismatch, nKills, nSnaps int
-	undo := map[string]int{}
-	var mismatches []string
+	var nGames, nFights, nTeamfights, mismatches, failed int
 	for r := range results {
 		if r.err != nil {
-			log.Printf("series %s: %v (skipped)", r.id, r.err)
+			failed++
+			log.Printf("WARN %s: %v", r.series.ID, r.err)
 			continue
 		}
-		nSeries++
-		res := r.res
-		for k, v := range res.Undo {
-			undo[k] += v
-		}
-		keep := map[string]bool{}
-		for _, g := range res.Games {
-			m, ok := metaGames[g.GameID]
-			if !ok || g.RolledBack {
-				continue
+		s := r.series
+		must(w.Append("series", s.ID, s.League, s.Event, s.Stage, s.Start, s.Teams))
+		for _, g := range r.games {
+			m := games[g.ID]
+			if g.WinnerID != "" && g.WinnerID != m.Winner {
+				mismatches++
+				log.Printf("WARN winner mismatch game %s: feed=%s meta=%s", g.ID, g.WinnerID, m.Winner)
 			}
-			keep[g.GameID] = true
+			must(writeGame(w, g, m, r.fights[g.ID]))
 			nGames++
-			if m.valid {
-				if g.Winner == m.winner {
-					nMatch++
-				} else {
-					nMismatch++
-					mismatches = append(mismatches, fmt.Sprintf("%s/%s replay=%q meta=%q", m.seriesID, g.GameID, g.Winner, m.winner))
+			for _, f := range r.fights[g.ID] {
+				nFights++
+				if f.Kind == "teamfight" {
+					nTeamfights++
 				}
 			}
-			no, _ := strconv.Atoi(m.gameNo)
-			started, _ := time.Parse(time.RFC3339Nano, m.startedAt)
-			if err := ap.Row("games", g.GameID, m.seriesID, int32(no), m.patch, started, m.blue, m.red,
-				m.winner, g.Winner, g.DurationS, m.valid); err != nil {
+		}
+	}
+	must(w.Close(ctx))
+	log.Printf("ingest: done in %s: %d games, %d fights (%d teamfights), %d winner mismatches, %d failed series -> %s",
+		time.Since(t0).Round(time.Millisecond), nGames, nFights, nTeamfights, mismatches, failed, *dbPath)
+	if mismatches > 0 {
+		log.Printf("WARN: feed winners do not match meta/games.csv for %d games", mismatches)
+	}
+}
+
+func process(dataDir string, s seriesRow, meta map[string]gameMeta) (r result) {
+	r.series = s
+	defer func() {
+		if p := recover(); p != nil {
+			r.err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	all, err := grid.ReadSeries(filepath.Join(dataDir, s.File))
+	if err != nil {
+		r.err = err
+		return
+	}
+	r.fights = map[string][]*fights.Fight{}
+	for _, g := range all {
+		if _, ok := meta[g.ID]; !ok || g.RolledBack {
+			continue // rolled back, invalid session, or not a real game
+		}
+		if g.NumPlayers[0] != 5 || g.NumPlayers[1] != 5 {
+			continue
+		}
+		r.games = append(r.games, g)
+		r.fights[g.ID] = fights.Detect(g, fights.Default)
+	}
+	return
+}
+
+func writeGame(w *store.Writer, g *grid.Game, m gameMeta, fs []*fights.Fight) error {
+	dur := g.DurationS
+	if dur == 0 && len(g.Snapshots) > 0 {
+		dur = g.Snapshots[len(g.Snapshots)-1].T
+	}
+	started := m.StartedAt
+	if started.IsZero() {
+		started = g.StartedAt
+	}
+	if err := w.Append("games", g.ID, g.SeriesID, int32(m.GameNo), m.Patch, started,
+		g.BlueTeamID, g.RedTeamID, m.Winner, g.WinnerID, dur); err != nil {
+		return err
+	}
+	roles := inferRoles(g, m.Practice)
+	for s, p := range g.Players {
+		if err := w.Append("roster", g.ID, int32(s), p.ID, p.Name, p.TeamID, p.Side, p.Character, int32(roles[s])); err != nil {
+			return err
+		}
+	}
+	for _, d := range g.Draft {
+		if err := w.Append("draft", g.ID, int32(d.SequenceNumber), d.Drafter.ID, d.Type, d.Draftable.Name); err != nil {
+			return err
+		}
+	}
+	for _, o := range g.Objectives {
+		if err := w.Append("objectives", g.ID, o.T, o.Type, o.Subtype, o.TeamID, o.PlayerID, o.Pos.X, o.Pos.Y); err != nil {
+			return err
+		}
+	}
+	killFight := make([]string, len(g.Kills))
+	type window struct{ a, b float64 }
+	var windows []window
+	for _, f := range fs {
+		for _, ki := range f.KillIdx {
+			killFight[ki] = f.ID
+		}
+		if f.Kind != "pick" {
+			windows = append(windows, window{f.TStart - fights.Default.SnapshotPadPreS, f.TEnd + fights.Default.SnapshotPadPost})
+		}
+		x := f.Features
+		if err := w.Append("fights", f.ID, g.ID, int32(f.Seq), f.Kind, f.TStart, f.TEnd, f.CX, f.CY, f.Zone,
+			int32(f.KillsBlue), int32(f.KillsRed), strings.Join(f.ObjBlue, ","), strings.Join(f.ObjRed, ","),
+			f.ScoreBlue, f.ScoreRed, f.Outcome, int32(f.NBlue), int32(f.NRed),
+			strings.Join(f.TagsBlue, ","), strings.Join(f.TagsRed, ","), f.FirstDeath); err != nil {
+			return err
+		}
+		if err := w.Append("fight_features", f.ID,
+			x.NWDiffK, x.LevelDiff, x.AliveDiff, x.NearDiff, x.UltDiff, x.HPDiff, x.Minute, x.Depth,
+			x.ZonePit, x.ZoneRiver, x.ZoneJungle, x.ZoneBase, x.ObjNear, x.DrakeDiff, x.SoulPointDiff,
+			x.BaronBuffDiff, x.ElderBuffDiff, x.TowerDiff, x.NWBlue, x.NWRed,
+			int32(x.NearBlue), int32(x.NearRed), int32(x.UltsBlue), int32(x.UltsRed),
+			int32(x.AliveBlue), int32(x.AliveRed)); err != nil {
+			return err
+		}
+		for _, p := range f.Parts {
+			if err := w.Append("fight_participants", f.ID, int32(p.Slot), p.PlayerID, p.TeamID, p.Side,
+				int32(p.Kills), int32(p.Deaths), int32(p.Assists), p.ArrivalT, p.NearAtStart, p.NetWorth); err != nil {
 				return err
 			}
 		}
-		for _, x := range res.Roster {
-			if keep[x.GameID] {
-				if err := ap.Row("roster", x.GameID, x.PlayerID, x.PlayerName, x.TeamID, x.Side, "", x.ChampionID, x.ChampionName); err != nil {
-					return err
-				}
-			}
-		}
-		for _, x := range res.Draft {
-			if keep[x.GameID] {
-				if err := ap.Row("draft", x.GameID, int32(x.Seq), x.TeamID, x.Action, x.ChampionID, x.ChampionName); err != nil {
-					return err
-				}
-			}
-		}
-		for _, x := range res.Snapshots {
-			if keep[x.GameID] {
-				nSnaps++
-				if err := ap.Row("snapshots", x.GameID, x.T, x.PlayerID, x.TeamID, x.X, x.Y, x.HasPos,
-					x.NetWorth, x.HPPct, x.Alive, int32(x.Level), x.LastUltT, x.UltReady); err != nil {
-					return err
-				}
-			}
-		}
-		for _, x := range res.Kills {
-			if keep[x.GameID] {
-				nKills++
-				if err := ap.Row("kills", x.GameID, x.T, x.KillerID, x.VictimID, x.KillerTeam, x.VictimTeam,
-					strings.Join(x.Assists, ","), x.KX, x.KY, x.VX, x.VY); err != nil {
-					return err
-				}
-			}
-		}
-		for _, x := range res.Objectives {
-			if keep[x.GameID] {
-				if err := ap.Row("objectives", x.GameID, x.T, x.Type, x.Subtype, x.TeamID, x.PlayerID, x.X, x.Y); err != nil {
-					return err
-				}
-			}
-		}
-		for _, x := range res.NPCEvents {
-			if keep[x.GameID] {
-				if err := ap.Row("npc_events", x.GameID, x.T, x.NPCID, x.Alive, x.X, x.Y); err != nil {
-					return err
-				}
-			}
-		}
-		if nSeries%50 == 0 {
-			log.Printf("%d/%d series, %d games, %s", nSeries, len(series), nGames, time.Since(start).Round(time.Second))
+	}
+	for i, k := range g.Kills {
+		if err := w.Append("kills", g.ID, killFight[i], k.T, k.KillerID, k.VictimID, strings.Join(k.AssistIDs, ","),
+			k.KillerPos.X, k.KillerPos.Y, k.VictimPos.X, k.VictimPos.Y); err != nil {
+			return err
 		}
 	}
-	if err := ap.Close(); err != nil {
+	if err := writeRotation(w, g, roles); err != nil {
 		return err
 	}
+	// Snapshots only inside fight windows keep the cache small.
+	for _, sn := range g.Snapshots {
+		in := false
+		for _, wd := range windows {
+			if sn.T >= wd.a && sn.T <= wd.b {
+				in = true
+				break
+			}
+		}
+		if !in {
+			continue
+		}
+		for s, p := range sn.P {
+			if !p.Known {
+				continue
+			}
+			if err := w.Append("snapshots", g.ID, sn.T, int32(s), p.X, p.Y, p.NetWorth, p.HPPct,
+				int32(p.Level), p.Alive, p.UltReady); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
-	log.Printf("ingested %d series, %d games, %d kills, %d snapshots in %s",
-		nSeries, nGames, nKills, nSnaps, time.Since(start).Round(time.Second))
-	keys := make([]string, 0, len(undo))
-	for k := range undo {
-		keys = append(keys, k)
+func readCSV(path string) ([]map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		log.Printf("undo events: %s = %d", k, undo[k])
+	defer f.Close()
+	r := csv.NewReader(f)
+	r.FieldsPerRecord = -1
+	head, err := r.Read()
+	if err != nil {
+		return nil, err
 	}
-	total := nMatch + nMismatch
-	log.Printf("winner check vs meta/games.csv: %d/%d valid games match", nMatch, total)
-	for i, m := range mismatches {
-		if i >= 10 {
+	var out []map[string]string
+	for {
+		rec, err := r.Read()
+		if err == io.EOF {
 			break
 		}
-		log.Printf("  mismatch %s", m)
+		if err != nil {
+			return nil, err
+		}
+		m := make(map[string]string, len(head))
+		for i, h := range head {
+			if i < len(rec) {
+				m[h] = rec[i]
+			}
+		}
+		out = append(out, m)
 	}
-	if nMismatch > 0 {
-		return fmt.Errorf("%d games disagree with meta/games.csv", nMismatch)
+	return out, nil
+}
+
+func readSeries(path string) ([]seriesRow, error) {
+	rows, err := readCSV(path)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]seriesRow, 0, len(rows))
+	for _, r := range rows {
+		ts, _ := time.Parse(time.RFC3339, r["scheduled_start"])
+		league := r["event"]
+		if i := strings.Index(league, " - "); i > 0 {
+			league = league[:i]
+		}
+		out = append(out, seriesRow{ID: r["series_id"], League: league, Event: r["event"], Stage: r["stage"],
+			Teams: r["teams"], File: r["file"], Start: ts})
+	}
+	return out, nil
+}
+
+// readGames returns valid LoL games from meta/games.csv keyed by game ID.
+func readGames(path string) (map[string]gameMeta, error) {
+	rows, err := readCSV(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]gameMeta{}
+	for _, r := range rows {
+		if r["title"] != "lol" || !strings.EqualFold(r["session_valid"], "true") || !strings.EqualFold(r["finished"], "true") {
+			continue
+		}
+		n, _ := strconv.Atoi(r["game_number"])
+		ts, _ := time.Parse(time.RFC3339Nano, r["started_at"])
+		out[r["game_id"]] = gameMeta{SeriesID: r["series_id"], GameID: r["game_id"], Patch: r["patch"],
+			Winner: r["winner_team_id"], GameNo: n, StartedAt: ts}
+	}
+	return out, nil
+}
+
+func writeTeams(w *store.Writer, path string) error {
+	rows, err := readCSV(path)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r["title"] != "lol" {
+			continue
+		}
+		if err := w.Append("teams", r["team_id"], r["name"], r["other_names"]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Retain three early jungle samples and one setup before the first dragon.
+// Missing, future and stale positions are excluded from the denominators.
+func writeRotation(w *store.Writer, g *grid.Game, roles [10]int) error {
+	var first *grid.ObjectiveEvent
+	for i, o := range g.Objectives {
+		if o.Type == "drake" && (first == nil || o.T < first.T) {
+			first = &g.Objectives[i]
+		}
+	}
+	for side, id := range []string{g.BlueTeamID, g.RedTeamID} {
+		jungler := -1
+		for i := 5 * side; i < 5*side+5; i++ {
+			if roles[i] == 1 {
+				jungler = i
+			}
+		}
+		for _, mark := range []int{120, 180, 240, 0} {
+			at := float64(mark)
+			if mark == 0 {
+				if first == nil {
+					continue
+				}
+				at = first.T - 30
+			}
+			sn := g.SnapshotAt(at)
+			if sn == nil || sn.T > at || at-sn.T > 8 {
+				continue
+			}
+			var j grid.PlayerSnap
+			if jungler >= 0 {
+				j = sn.P[jungler]
+			}
+			if mark > 0 && (!j.Known || !j.Alive) {
+				continue
+			}
+			count := 0
+			known := true
+			if mark == 0 {
+				for _, p := range sn.P[5*side : 5*side+5] {
+					if !p.Known {
+						known = false
+					}
+					if p.Alive && mapgeo.Dist(float64(p.X), float64(p.Y), mapgeo.DragonPit[0], mapgeo.DragonPit[1]) <= 3000 {
+						count++
+					}
+				}
+			}
+			if known {
+				if err := w.Append("rotation", g.ID, id, int32(mark), j.X, j.Y, int32(count), mark == 0 && first.TeamID == id); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }

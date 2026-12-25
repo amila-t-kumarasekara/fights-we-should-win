@@ -1,0 +1,14 @@
+<problems is_local_tool="true">
+<problem>
+  <file>file://$PROJECT_DIR$/src/study.ts</file>
+  <line>52</line>
+  <module>project</module>
+  <entry_point TYPE="file" FQNAME="file://$PROJECT_DIR$/src/study.ts" />
+  <problem_class id="PointlessBooleanExpressionJS" severity="WARNING" attribute_key="WARNING_ATTRIBUTES">Pointless statement or boolean expression</problem_class>
+  <description>Can be simplified to !record || record.version!==version || !record.consent || typeof record.code!==&quot;string&quot; || ![&quot;Coach&quot;,&quot;Analyst&quot;].includes(record.role) || !between(record.usefulness,5) || !Array.isArray(record.attempts)</description>
+  <highlighted_element>!record || record.version!==version || record.consent!==true || typeof record.code!==&quot;string&quot; || ...</highlighted_element>
+  <language>TypeScript</language>
+  <offset>5</offset>
+  <length>219</length>
+</problem>
+</problems>

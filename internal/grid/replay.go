@@ -2,79 +2,138 @@ package grid
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
-	"io"
-	"math"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
+	json "github.com/goccy/go-json"
 	"github.com/klauspost/compress/zstd"
 )
 
-type player struct {
-	id, name, teamID string
-	champID, champ   string
-	x, y             float64
-	hasPos           bool
-	netWorth         float64
-	hp, maxHP        float64
-	hasHP            bool
-	alive            bool
-	level            int
-	lastUlt          float64
-	// last emitted snapshot, for de-duplication
-	lastSnapT  float64
-	lastSnapNW float64
-	lastSnapX  float64
-	lastSnapY  float64
-	lastAlive  bool
-	lastLevel  int
-	emitted    bool
+// PlayerInfo is static per game. Slots 0-4 are blue, 5-9 red.
+type PlayerInfo struct {
+	ID          string
+	Name        string
+	TeamID      string
+	Side        string
+	CharacterID string
+	Character   string
 }
 
-type npc struct {
-	id, typ string
-	alive   bool
-	x, y    float64
-	hasPos  bool
+// PlayerSnap is one player's state at one game second.
+type PlayerSnap struct {
+	X, Y     float32
+	NetWorth float32
+	HPPct    float32
+	Level    uint8
+	Alive    bool
+	UltReady bool
+	Known    bool // position has been seen at least once
 }
 
-type team struct {
-	id, name, side string
-	won            bool
+// NPCStatus marks which major objectives are alive at a moment.
+type NPCStatus struct {
+	Dragon, Elder, Baron, Herald, Grubs, Atakhan bool
+	AtakhanPos                                   Pos
 }
 
-type game struct {
-	id         string
-	seq        int
-	startedAt  time.Time
-	clockSec   float64
-	clockSeen  time.Time
-	hasClock   bool
-	finished   bool
-	rolledBack bool
-	players    map[string]*player
-	teams      map[string]*team
-	teamOrder  []string
-	npcs       map[string]*npc
-	structs    map[string]*npc
-	draftSeen  map[string]bool
+type Snapshot struct {
+	T   float64
+	P   [10]PlayerSnap
+	NPC NPCStatus
 }
 
-// Replayer replays one series feed.
-type Replayer struct {
-	res   *SeriesResult
-	games map[string]*game
-	order []string
-	cur   *game
-	valid bool
-	now   time.Time
+type Kill struct {
+	T         float64
+	KillerID  string // empty for executes (team-killed-player)
+	VictimID  string
+	AssistIDs []string
+	KillerPos Pos
+	VictimPos Pos
 }
 
-// ReplayFile streams a .jsonl.zst feed and returns its normalized records.
-func ReplayFile(path string) (*SeriesResult, error) {
+type ObjectiveEvent struct {
+	T        float64
+	Type     string // drake, elder, baron, herald, grub, atakhan, tower, inhibitor, nexus
+	Subtype  string // e.g. infernal for drakes
+	TeamID   string
+	PlayerID string
+	Pos      Pos
+	HasPos   bool
+}
+
+type Game struct {
+	ID         string
+	SeriesID   string
+	StartedAt  time.Time
+	Players    [10]PlayerInfo
+	NumPlayers [2]int // per side
+	BlueTeamID string
+	RedTeamID  string
+	BlueName   string
+	RedName    string
+	WinnerID   string
+	DurationS  float64
+	Snapshots  []Snapshot
+	Kills      []Kill
+	Objectives []ObjectiveEvent
+	Draft      []DraftAction
+	RolledBack bool
+
+	slot      map[string]int
+	teamSide  map[string]string
+	teamName  map[string]string
+	cur       [10]PlayerSnap
+	maxHP     [10]float32
+	hp        [10]float32
+	lvlObj    [10]int
+	lvlEvents [10]int
+	npcAlive  map[string]bool
+	npcPos    map[string]Pos
+	lastT     float64
+	haveClock bool
+}
+
+// SlotOf returns the 0-9 slot of a player, or -1.
+func (g *Game) SlotOf(playerID string) int {
+	if s, ok := g.slot[playerID]; ok {
+		return s
+	}
+	return -1
+}
+
+func (g *Game) TeamOfSlot(s int) string {
+	if s < 5 {
+		return g.BlueTeamID
+	}
+	return g.RedTeamID
+}
+
+// SnapshotAt returns the latest snapshot with T <= t (or the first one).
+func (g *Game) SnapshotAt(t float64) *Snapshot {
+	if len(g.Snapshots) == 0 {
+		return nil
+	}
+	i := sort.Search(len(g.Snapshots), func(i int) bool { return g.Snapshots[i].T > t })
+	if i == 0 {
+		return &g.Snapshots[0]
+	}
+	return &g.Snapshots[i-1]
+}
+
+func newGame(id, seriesID string) *Game {
+	return &Game{
+		ID: id, SeriesID: seriesID,
+		slot: map[string]int{}, teamSide: map[string]string{}, teamName: map[string]string{},
+		npcAlive: map[string]bool{}, npcPos: map[string]Pos{},
+	}
+}
+
+// ReadSeries streams one feed file and returns every game it saw, keyed by
+// game ID, in start order.
+func ReadSeries(path string) ([]*Game, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -85,443 +144,426 @@ func ReplayFile(path string) (*SeriesResult, error) {
 		return nil, err
 	}
 	defer dec.Close()
-	return Replay(dec)
-}
 
-// Replay replays an uncompressed JSON Lines stream.
-func Replay(r io.Reader) (*SeriesResult, error) {
-	rp := &Replayer{
-		res:   &SeriesResult{Undo: map[string]int{}},
-		games: map[string]*game{},
-		valid: true,
-	}
-	br := bufio.NewReaderSize(r, 1<<20)
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 1 {
-			var env Envelope
-			if jerr := json.Unmarshal(line, &env); jerr != nil {
-				return nil, fmt.Errorf("envelope %d: %w", rp.res.Envelopes+1, jerr)
-			}
-			rp.envelope(&env)
+	r := &replayer{games: map[string]*Game{}}
+	sc := bufio.NewScanner(dec)
+	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
+	for sc.Scan() {
+		var env Envelope
+		if err := json.Unmarshal(sc.Bytes(), &env); err != nil {
+			return nil, fmt.Errorf("%s: decode: %w", path, err)
 		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
+		for i := range env.Events {
+			r.apply(&env, &env.Events[i])
 		}
 	}
-	rp.finish()
-	return rp.res, nil
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: scan: %w", path, err)
+	}
+	return r.order, nil
 }
 
-func (rp *Replayer) envelope(env *Envelope) {
-	rp.res.Envelopes++
-	if rp.res.SeriesID == "" {
-		rp.res.SeriesID = env.SeriesID
-	}
-	rp.now = env.OccurredAt
-	for i := range env.Events {
-		rp.res.Events++
-		rp.event(&env.Events[i])
-	}
+type replayer struct {
+	games map[string]*Game
+	order []*Game
+	cur   *Game
 }
 
-func (rp *Replayer) game(id string) *game {
-	g, ok := rp.games[id]
+func (r *replayer) game(id, seriesID string) *Game {
+	g, ok := r.games[id]
 	if !ok {
-		g = &game{
-			id:        id,
-			players:   map[string]*player{},
-			teams:     map[string]*team{},
-			npcs:      map[string]*npc{},
-			structs:   map[string]*npc{},
-			draftSeen: map[string]bool{},
-		}
-		rp.games[id] = g
-		rp.order = append(rp.order, id)
+		g = newGame(id, seriesID)
+		r.games[id] = g
+		r.order = append(r.order, g)
 	}
 	return g
 }
 
-// t returns the current game time in seconds, with sub-second precision taken
-// from occurredAt since the clock value last changed.
-func (rp *Replayer) t(g *game) float64 {
-	if g.hasClock {
-		frac := rp.now.Sub(g.clockSeen).Seconds()
-		if frac < 0 {
-			frac = 0
+func (r *replayer) apply(env *Envelope, ev *Event) {
+	ss := ev.SeriesState
+	if ss != nil && len(ss.Games) > 0 {
+		var pick *GameState
+		for i := range ss.Games {
+			gs := &ss.Games[i]
+			g := r.game(gs.ID, env.SeriesID)
+			g.merge(gs, ev.IncludesFullState)
+			if gs.Started != nil && *gs.Started && (gs.Finished == nil || !*gs.Finished) {
+				pick = gs
+			}
 		}
-		if frac > 0.999 {
-			frac = 0.999
+		if pick == nil && len(ss.Games) == 1 {
+			pick = &ss.Games[0]
 		}
-		return g.clockSec + frac
-	}
-	if !g.startedAt.IsZero() {
-		return math.Max(0, rp.now.Sub(g.startedAt).Seconds())
-	}
-	return 0
-}
-
-func (rp *Replayer) event(ev *Event) {
-	if strings.Contains(ev.Type, "-!") {
-		rp.res.Undo[ev.Type]++
-	}
-	var touched []touch
-	if ev.SeriesState != nil {
-		if ev.SeriesState.Valid != nil {
-			rp.valid = *ev.SeriesState.Valid
+		if pick != nil {
+			r.cur = r.games[pick.ID]
 		}
-		touched = rp.merge(ev.SeriesState)
 	}
-	g := rp.cur
+	g := r.cur
 	if g == nil {
 		return
 	}
-	t := rp.t(g)
-
-	switch ev.Type {
-	case "series-!started-game":
-		id := ev.Target.ID
-		if gg, ok := rp.games[id]; ok {
-			gg.rolledBack = true
-		} else {
-			g.rolledBack = true
-		}
-		return
-	case "player-used-ability":
-		if strings.HasSuffix(ev.Target.ID, "-r") {
-			if p := g.players[ev.Actor.ID]; p != nil {
-				p.lastUlt = t
-			}
-		}
-	case "player-killed-player":
-		rp.kill(g, ev, t)
-	case "player-!killed-player":
-		// Undo the most recent matching kill.
-		for i := len(rp.res.Kills) - 1; i >= 0; i-- {
-			k := rp.res.Kills[i]
-			if k.GameID == g.id && k.KillerID == ev.Actor.ID && k.VictimID == ev.Target.ID {
-				rp.res.Kills = append(rp.res.Kills[:i], rp.res.Kills[i+1:]...)
-				break
-			}
-		}
-	case "team-!picked-character", "team-!banned-character":
-		for i := len(rp.res.Draft) - 1; i >= 0; i-- {
-			d := rp.res.Draft[i]
-			if d.GameID == g.id && d.TeamID == ev.Actor.ID && d.ChampionID == ev.Target.ID {
-				rp.res.Draft = append(rp.res.Draft[:i], rp.res.Draft[i+1:]...)
-				break
-			}
-		}
-	case "player-killed-ATierNPC", "player-killed-STierNPC":
-		rp.objective(g, ev, t, ClassifyNPC(ev.Target.ID), ev.Target.ID)
-		rp.npcEvent(g, ev.Target.ID, t, false)
-	case "game-respawned-ATierNPC", "game-respawned-STierNPC":
-		rp.npcEvent(g, ev.Target.ID, t, true)
-	case "player-destroyed-tower", "team-destroyed-tower":
-		rp.objective(g, ev, t, "tower", ev.Target.ID)
-	case "player-destroyed-fortifier", "team-destroyed-fortifier":
-		rp.objective(g, ev, t, "inhibitor", ev.Target.ID)
-	case "player-destroyed-base", "team-destroyed-base":
-		rp.objective(g, ev, t, "nexus", ev.Target.ID)
+	if !g.haveClock && !g.StartedAt.IsZero() {
+		g.lastT = env.OccurredAt.Sub(g.StartedAt).Seconds()
 	}
 
-	for _, tc := range touched {
-		if tc.g != g {
-			continue
-		}
-		rp.snapshot(g, tc.p, t, ev.Type == "player-killed-player" || ev.Type == "game-respawned-player")
-	}
-}
-
-type touch struct {
-	g *game
-	p *player
-}
-
-func ClassifyNPC(id string) string {
-	l := strings.ToLower(id)
 	switch {
-	case strings.Contains(l, "elder"):
-		return "elder"
-	case strings.Contains(l, "drake") || strings.Contains(l, "dragon"):
-		return "drake"
-	case strings.Contains(l, "baron"):
-		return "baron"
-	case strings.Contains(l, "herald"):
-		return "herald"
-	case strings.Contains(l, "grub") || strings.Contains(l, "voidgrub") || strings.Contains(l, "horde"):
-		return "grub"
-	case strings.Contains(l, "atakhan"):
-		return "atakhan"
+	case ev.Type == "series-!started-game":
+		// Rollback of a game start: the game ID will not appear in meta/games.csv.
+		for _, gs := range deltaGames(ev) {
+			if rg, ok := r.games[gs]; ok {
+				rg.RolledBack = true
+			}
+		}
+	case ev.Type == "player-killed-player" || ev.Type == "team-killed-player":
+		k := Kill{T: g.lastT, VictimID: ev.Target.ID}
+		if ev.Actor.Type == "player" {
+			k.KillerID = ev.Actor.ID
+			if p := entityPos(ev.Actor.State); p != nil {
+				k.KillerPos = *p
+			}
+		}
+		if p := entityPos(ev.Target.State); p != nil {
+			k.VictimPos = *p
+		} else if s := g.SlotOf(k.VictimID); s >= 0 {
+			k.VictimPos = Pos{float64(g.cur[s].X), float64(g.cur[s].Y)}
+		}
+		if k.KillerPos == (Pos{}) {
+			k.KillerPos = k.VictimPos
+		}
+		k.AssistIDs = assisters(ev, k.KillerID)
+		g.Kills = append(g.Kills, k)
+	case ev.Type == "player-completed-increaseLevel":
+		if s := g.SlotOf(ev.Actor.ID); s >= 0 {
+			g.lvlEvents[s]++
+			g.cur[s].Level = levelOf(g.lvlObj[s], g.lvlEvents[s])
+		}
+	case ev.Type == "team-won-game":
+		g.WinnerID = ev.Actor.ID
+	case strings.HasPrefix(ev.Type, "player-completed-") || strings.HasPrefix(ev.Type, "team-completed-"):
+		action := strings.TrimPrefix(strings.TrimPrefix(ev.Type, "player-completed-"), "team-completed-")
+		typ, sub := objectiveType(action)
+		if typ == "" {
+			break
+		}
+		o := ObjectiveEvent{T: g.lastT, Type: typ, Subtype: sub}
+		if ev.Actor.Type == "player" {
+			o.PlayerID = ev.Actor.ID
+			if ev.Actor.State != nil {
+				o.TeamID = ev.Actor.State.TeamID
+			}
+			if p := entityPos(ev.Actor.State); p != nil {
+				o.Pos, o.HasPos = *p, true
+			}
+		} else {
+			o.TeamID = ev.Actor.ID
+		}
+		if !o.HasPos {
+			if p, ok := defaultObjectivePos(typ); ok {
+				o.Pos, o.HasPos = p, true
+			}
+		}
+		g.Objectives = append(g.Objectives, o)
 	}
-	return l
+	g.record()
 }
 
-func (rp *Replayer) merge(ss *SeriesState) []touch {
-	var touched []touch
-	for i := range ss.Games {
-		gs := &ss.Games[i]
-		if gs.ID == "" {
-			continue
-		}
-		g := rp.game(gs.ID)
-		rp.cur = g
-		if gs.SequenceNumber != nil {
-			g.seq = *gs.SequenceNumber
-		}
-		if gs.StartedAt != nil {
-			g.startedAt = *gs.StartedAt
-		}
-		if gs.Finished != nil {
-			g.finished = *gs.Finished
-		}
-		if gs.Clock != nil && gs.Clock.CurrentSeconds != nil {
-			if !g.hasClock || *gs.Clock.CurrentSeconds != g.clockSec {
-				g.clockSec = *gs.Clock.CurrentSeconds
-				g.clockSeen = rp.now
-				g.hasClock = true
-			}
-		}
-		for j := range gs.Teams {
-			ts := &gs.Teams[j]
-			tm, ok := g.teams[ts.ID]
-			if !ok {
-				tm = &team{id: ts.ID}
-				g.teams[ts.ID] = tm
-				g.teamOrder = append(g.teamOrder, ts.ID)
-			}
-			if ts.Name != nil {
-				tm.name = *ts.Name
-			}
-			if ts.Side != nil {
-				tm.side = *ts.Side
-			}
-			if ts.Won != nil {
-				tm.won = *ts.Won
-			}
-			for k := range ts.Players {
-				ps := &ts.Players[k]
-				p, ok := g.players[ps.ID]
-				if !ok {
-					p = &player{id: ps.ID, alive: true, level: 1, lastUlt: -1, hp: -1}
-					g.players[ps.ID] = p
-				}
-				p.teamID = ts.ID
-				if mergePlayer(p, ps) {
-					touched = append(touched, touch{g, p})
-				}
-			}
-		}
-		for j := range gs.NonPlayerCharacters {
-			ns := &gs.NonPlayerCharacters[j]
-			n, ok := g.npcs[ns.ID]
-			if !ok {
-				n = &npc{id: ns.ID}
-				g.npcs[ns.ID] = n
-			}
-			if ns.Type != nil {
-				n.typ = *ns.Type
-			}
-			if ns.Alive != nil {
-				n.alive = *ns.Alive
-			}
-			if ns.Position != nil {
-				n.x, n.y, n.hasPos = ns.Position.X, ns.Position.Y, true
-			}
-		}
-		for j := range gs.Structures {
-			st := &gs.Structures[j]
-			n, ok := g.structs[st.ID]
-			if !ok {
-				n = &npc{id: st.ID}
-				g.structs[st.ID] = n
-			}
-			if st.Position != nil {
-				n.x, n.y, n.hasPos = st.Position.X, st.Position.Y, true
-			}
-		}
-		for _, da := range gs.DraftActions {
-			if g.draftSeen[da.ID] || da.Draftable.ID == "" {
-				continue
-			}
-			g.draftSeen[da.ID] = true
-			rp.res.Draft = append(rp.res.Draft, Draft{
-				GameID: g.id, Seq: da.SequenceNumber, TeamID: da.Drafter.ID,
-				Action: da.Type, ChampionID: da.Draftable.ID, ChampionName: da.Draftable.Name,
-			})
+func deltaGames(ev *Event) []string {
+	var ids []string
+	if ev.SeriesStateDelta != nil {
+		for _, gs := range ev.SeriesStateDelta.Games {
+			ids = append(ids, gs.ID)
 		}
 	}
-	return touched
+	return ids
 }
 
-// mergePlayer merges a partial player state; reports whether anything that
-// feeds a snapshot changed.
-func mergePlayer(p *player, ps *PlayerState) bool {
-	changed := false
-	if ps.Name != nil {
-		p.name = *ps.Name
+func entityPos(s *EntityState) *Pos {
+	if s == nil {
+		return nil
 	}
-	if ps.Character != nil && ps.Character.ID != "" {
-		p.champID, p.champ = ps.Character.ID, ps.Character.Name
+	if s.Game != nil && s.Game.Position != nil {
+		return s.Game.Position
 	}
-	if ps.Position != nil {
-		p.x, p.y, p.hasPos = ps.Position.X, ps.Position.Y, true
-		changed = true
+	return s.Position
+}
+
+// assisters reads the players whose killAssistsGiven changed in this event.
+func assisters(ev *Event, killer string) []string {
+	d := ev.SeriesStateDelta
+	if d == nil {
+		return nil
 	}
-	if ps.NetWorth != nil {
-		p.netWorth = *ps.NetWorth
-		changed = true
-	}
-	if ps.Alive != nil {
-		p.alive = *ps.Alive
-		changed = true
-	}
-	if ps.CurrentHealth != nil {
-		p.hp = math.Max(0, *ps.CurrentHealth)
-		p.hasHP = true
-		changed = true
-	}
-	if ps.MaxHealth != nil && *ps.MaxHealth > 0 {
-		p.maxHP = *ps.MaxHealth
-	}
-	for _, o := range ps.Objectives {
-		if o.ID == "increaseLevel" && o.CompletionCount != nil {
-			p.level = 1 + *o.CompletionCount
-			changed = true
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		if id != "" && id != killer && id != ev.Target.ID && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
 		}
 	}
-	return changed
-}
-
-func (rp *Replayer) snapshot(g *game, p *player, t float64, force bool) {
-	if p.emitted && !force && p.alive == p.lastAlive && p.level == p.lastLevel &&
-		t-p.lastSnapT < 1.0 && math.Abs(p.netWorth-p.lastSnapNW) < 1 &&
-		math.Hypot(p.x-p.lastSnapX, p.y-p.lastSnapY) < 300 {
-		return
-	}
-	hp := -1.0
-	if p.hasHP && p.maxHP > 0 {
-		hp = math.Min(1, p.hp/p.maxHP)
-	}
-	if !p.alive {
-		hp = 0
-	}
-	rp.res.Snapshots = append(rp.res.Snapshots, Snapshot{
-		GameID: g.id, T: t, PlayerID: p.id, TeamID: p.teamID,
-		X: p.x, Y: p.y, HasPos: p.hasPos, NetWorth: p.netWorth, HPPct: hp,
-		Alive: p.alive, Level: p.level, LastUltT: p.lastUlt,
-		UltReady: UltReady(p.level, p.lastUlt, t),
-	})
-	p.emitted = true
-	p.lastSnapT, p.lastSnapNW, p.lastSnapX, p.lastSnapY = t, p.netWorth, p.x, p.y
-	p.lastAlive, p.lastLevel = p.alive, p.level
-}
-
-func (rp *Replayer) kill(g *game, ev *Event, t float64) {
-	killer, victim := g.players[ev.Actor.ID], g.players[ev.Target.ID]
-	k := Kill{GameID: g.id, T: t, KillerID: ev.Actor.ID, VictimID: ev.Target.ID}
-	if killer != nil {
-		k.KillerTeam, k.KX, k.KY = killer.teamID, killer.x, killer.y
-	}
-	if victim != nil {
-		k.VictimTeam, k.VX, k.VY = victim.teamID, victim.x, victim.y
-	}
-	if d := ev.SeriesStateDelta; d != nil {
-		for _, gs := range d.Games {
-			if gs.ID != g.id {
-				continue
+	for _, t := range d.Teams {
+		for _, p := range t.Players {
+			if p.KillAssistsGiven != nil {
+				add(p.ID)
 			}
-			for _, ts := range gs.Teams {
-				for _, ps := range ts.Players {
-					if ps.KillAssistsGiven != nil && ps.ID != k.KillerID {
-						k.Assists = append(k.Assists, ps.ID)
-					}
+		}
+	}
+	for _, gs := range d.Games {
+		for _, t := range gs.Teams {
+			for _, p := range t.Players {
+				if p.KillAssistsGiven != nil {
+					add(p.ID)
 				}
 			}
-		}
-	}
-	rp.res.Kills = append(rp.res.Kills, k)
-}
-
-func (rp *Replayer) objective(g *game, ev *Event, t float64, typ, sub string) {
-	o := Objective{GameID: g.id, T: t, Type: typ, Subtype: sub}
-	switch ev.Actor.Type {
-	case "player":
-		o.PlayerID = ev.Actor.ID
-		if p := g.players[ev.Actor.ID]; p != nil {
-			o.TeamID, o.X, o.Y = p.teamID, p.x, p.y
-		}
-	case "team":
-		o.TeamID = ev.Actor.ID
-	}
-	if n := g.npcs[sub]; n != nil && n.hasPos {
-		o.X, o.Y = n.x, n.y
-	} else if s := g.structs[sub]; s != nil && s.hasPos {
-		o.X, o.Y = s.x, s.y
-	}
-	rp.res.Objectives = append(rp.res.Objectives, o)
-}
-
-func (rp *Replayer) npcEvent(g *game, id string, t float64, alive bool) {
-	e := NPCEvent{GameID: g.id, T: t, NPCID: id, Alive: alive}
-	if n := g.npcs[id]; n != nil && n.hasPos {
-		e.X, e.Y = n.x, n.y
-	}
-	rp.res.NPCEvents = append(rp.res.NPCEvents, e)
-}
-
-func (rp *Replayer) finish() {
-	rp.res.Valid = rp.valid
-	rolled := map[string]bool{}
-	for _, id := range rp.order {
-		g := rp.games[id]
-		gi := GameInfo{GameID: id, SeriesID: rp.res.SeriesID, Seq: g.seq, DurationS: g.clockSec,
-			Finished: g.finished, RolledBack: g.rolledBack}
-		for _, tid := range g.teamOrder {
-			tm := g.teams[tid]
-			switch tm.side {
-			case "blue":
-				gi.BlueTeam = tid
-			case "red":
-				gi.RedTeam = tid
-			}
-			if tm.won {
-				gi.Winner = tid
-			}
-		}
-		rp.res.Games = append(rp.res.Games, gi)
-		if g.rolledBack {
-			rolled[id] = true
-			continue
-		}
-		for _, p := range g.players {
-			side := ""
-			if tm := g.teams[p.teamID]; tm != nil {
-				side = tm.side
-			}
-			rp.res.Roster = append(rp.res.Roster, RosterEntry{GameID: id, PlayerID: p.id, PlayerName: p.name,
-				TeamID: p.teamID, Side: side, ChampionID: p.champID, ChampionName: p.champ})
-		}
-	}
-	if len(rolled) == 0 {
-		return
-	}
-	rp.res.Snapshots = filter(rp.res.Snapshots, func(s Snapshot) bool { return !rolled[s.GameID] })
-	rp.res.Kills = filter(rp.res.Kills, func(s Kill) bool { return !rolled[s.GameID] })
-	rp.res.Objectives = filter(rp.res.Objectives, func(s Objective) bool { return !rolled[s.GameID] })
-	rp.res.NPCEvents = filter(rp.res.NPCEvents, func(s NPCEvent) bool { return !rolled[s.GameID] })
-	rp.res.Draft = filter(rp.res.Draft, func(s Draft) bool { return !rolled[s.GameID] })
-}
-
-func filter[T any](in []T, keep func(T) bool) []T {
-	out := in[:0]
-	for _, v := range in {
-		if keep(v) {
-			out = append(out, v)
 		}
 	}
 	return out
+}
+
+func objectiveType(action string) (string, string) {
+	switch {
+	case action == "slayElderDragon":
+		return "elder", ""
+	case strings.HasPrefix(action, "slay") && strings.HasSuffix(action, "Drake"):
+		return "drake", strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(action, "slay"), "Drake"))
+	case action == "slayBaron":
+		return "baron", ""
+	case action == "slayRiftHerald":
+		return "herald", ""
+	case action == "slayVoidGrub":
+		return "grub", ""
+	case strings.HasPrefix(action, "slay") && strings.HasSuffix(action, "Atakhan"):
+		return "atakhan", strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(action, "slay"), "Atakhan"))
+	case action == "destroyTower":
+		return "tower", ""
+	case action == "destroyFortifier":
+		return "inhibitor", ""
+	case action == "destroyNexus":
+		return "nexus", ""
+	}
+	return "", ""
+}
+
+// Pit centres on Summoner's Rift, in game units.
+var (
+	DragonPit = Pos{9866, 4414}
+	BaronPit  = Pos{5007, 10471}
+)
+
+func defaultObjectivePos(typ string) (Pos, bool) {
+	switch typ {
+	case "drake", "elder":
+		return DragonPit, true
+	case "baron", "herald", "grub":
+		return BaronPit, true
+	}
+	return Pos{}, false
+}
+
+func levelOf(obj, events int) uint8 {
+	n := obj
+	if events > n {
+		n = events
+	}
+	l := 1 + n
+	if l > 18 {
+		l = 18
+	}
+	return uint8(l)
+}
+
+func (g *Game) merge(gs *GameState, full bool) {
+	if gs.StartedAt != nil && g.StartedAt.IsZero() {
+		g.StartedAt = *gs.StartedAt
+	}
+	if gs.Clock != nil && gs.Clock.CurrentSeconds != nil {
+		g.lastT = *gs.Clock.CurrentSeconds
+		g.haveClock = true
+	}
+	if full && len(gs.DraftActions) > 0 {
+		g.Draft = gs.DraftActions
+	}
+	if gs.Duration != nil {
+		if d, err := parseISODuration(*gs.Duration); err == nil && d > 0 {
+			g.DurationS = d
+		}
+	}
+	for ti := range gs.Teams {
+		t := &gs.Teams[ti]
+		if t.Side != nil {
+			g.teamSide[t.ID] = *t.Side
+			if *t.Side == "blue" {
+				g.BlueTeamID = t.ID
+			} else if *t.Side == "red" {
+				g.RedTeamID = t.ID
+			}
+		}
+		if t.Name != nil {
+			g.teamName[t.ID] = *t.Name
+			if g.teamSide[t.ID] == "blue" {
+				g.BlueName = *t.Name
+			} else if g.teamSide[t.ID] == "red" {
+				g.RedName = *t.Name
+			}
+		}
+		if t.Won != nil && *t.Won {
+			g.WinnerID = t.ID
+		}
+		side := g.teamSide[t.ID]
+		for pi := range t.Players {
+			p := &t.Players[pi]
+			s, ok := g.slot[p.ID]
+			if !ok {
+				if side == "" {
+					continue
+				}
+				si := 0
+				if side == "red" {
+					si = 1
+				}
+				if g.NumPlayers[si] >= 5 {
+					continue
+				}
+				s = si*5 + g.NumPlayers[si]
+				g.NumPlayers[si]++
+				g.slot[p.ID] = s
+				g.Players[s] = PlayerInfo{ID: p.ID, TeamID: t.ID, Side: side}
+				g.cur[s].Alive = true
+				g.cur[s].HPPct = 1
+				g.cur[s].Level = 1
+			}
+			info := &g.Players[s]
+			if p.Name != nil {
+				info.Name = strings.TrimSpace(*p.Name)
+			}
+			if p.Character != nil && p.Character.Name != "" {
+				info.Character, info.CharacterID = p.Character.Name, p.Character.ID
+			}
+			c := &g.cur[s]
+			if p.Position != nil {
+				c.X, c.Y, c.Known = float32(p.Position.X), float32(p.Position.Y), true
+			}
+			if p.NetWorth != nil {
+				c.NetWorth = float32(*p.NetWorth)
+			}
+			if p.Alive != nil {
+				c.Alive = *p.Alive
+			}
+			if p.MaxHealth != nil && *p.MaxHealth > 0 {
+				g.maxHP[s] = float32(*p.MaxHealth)
+			}
+			if p.CurrentHealth != nil {
+				g.hp[s] = float32(*p.CurrentHealth)
+			}
+			if p.CurrentHealth != nil || p.MaxHealth != nil {
+				if g.maxHP[s] > 0 {
+					h := g.hp[s] / g.maxHP[s]
+					if h < 0 {
+						h = 0
+					}
+					if h > 1 {
+						h = 1
+					}
+					c.HPPct = h
+				}
+			}
+			for _, a := range p.Abilities {
+				if strings.HasSuffix(a.ID, "-r") && a.Ready != nil {
+					c.UltReady = *a.Ready
+				}
+			}
+			for _, o := range p.Objectives {
+				if o.ID == "increaseLevel" && o.CompletionCount != nil {
+					g.lvlObj[s] = *o.CompletionCount
+				}
+			}
+			c.Level = levelOf(g.lvlObj[s], g.lvlEvents[s])
+		}
+	}
+	for _, n := range gs.NonPlayerCharacters {
+		if n.Alive != nil {
+			g.npcAlive[n.ID] = *n.Alive
+		}
+		if n.Position != nil {
+			g.npcPos[n.ID] = *n.Position
+		}
+	}
+}
+
+func (g *Game) npcStatus() NPCStatus {
+	var st NPCStatus
+	for id, alive := range g.npcAlive {
+		if !alive {
+			continue
+		}
+		switch {
+		case id == "elderDragon":
+			st.Elder = true
+		case strings.HasSuffix(id, "Drake"):
+			st.Dragon = true
+		case id == "baron":
+			st.Baron = true
+		case id == "riftHerald":
+			st.Herald = true
+		case strings.HasPrefix(id, "voidGrub"):
+			st.Grubs = true
+		case strings.HasSuffix(id, "Atakhan"):
+			st.Atakhan = true
+			st.AtakhanPos = g.npcPos[id]
+		}
+	}
+	return st
+}
+
+// record stores the current state as the snapshot for the current second,
+// overwriting an earlier snapshot from the same second.
+func (g *Game) record() {
+	if g.NumPlayers[0] == 0 && g.NumPlayers[1] == 0 {
+		return
+	}
+	s := Snapshot{T: g.lastT, P: g.cur, NPC: g.npcStatus()}
+	n := len(g.Snapshots)
+	if n > 0 && g.Snapshots[n-1].T >= s.T {
+		if g.Snapshots[n-1].T == s.T {
+			g.Snapshots[n-1] = s
+		}
+		// Clock went backwards (pause/restore): keep the earlier snapshot.
+		return
+	}
+	g.Snapshots = append(g.Snapshots, s)
+}
+
+// parseISODuration parses durations like PT40M32.691S.
+func parseISODuration(s string) (float64, error) {
+	if !strings.HasPrefix(s, "PT") {
+		return 0, fmt.Errorf("bad duration %q", s)
+	}
+	s = s[2:]
+	var total float64
+	num := ""
+	for _, r := range s {
+		switch r {
+		case 'H', 'M', 'S':
+			var v float64
+			if _, err := fmt.Sscan(num, &v); err != nil {
+				return 0, err
+			}
+			total += v * map[rune]float64{'H': 3600, 'M': 60, 'S': 1}[r]
+			num = ""
+		default:
+			num += string(r)
+		}
+	}
+	return total, nil
+}
+
+// IndexRoster indexes Players by ID; used by synthetic games built
+// without replaying a feed.
+func (g *Game) IndexRoster() {
+	g.slot = map[string]int{}
+	for s, p := range g.Players {
+		if p.ID != "" {
+			g.slot[p.ID] = s
+		}
+	}
 }

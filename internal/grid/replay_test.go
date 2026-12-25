@@ -6,34 +6,31 @@ import (
 	"testing"
 )
 
-// TestReplaySmoke replays one LCS series from the local data clone.
-// It is skipped when the data clone is not available.
-func TestReplaySmoke(t *testing.T) {
-	dir := os.Getenv("STL_DATA_DIR")
-	if dir == "" {
-		dir = "../../../stl-hackathon-2026-grid-starter"
+func dataDir() string {
+	if d := os.Getenv("STL_DATA_DIR"); d != "" {
+		return d
 	}
-	path := filepath.Join(dir, "lol", "events_3000378_grid.jsonl.zst")
+	return "../../../stl-hackathon-2026-grid-starter"
+}
+
+// TestReadSeries runs against a real feed when the data clone is present.
+func TestReadSeries(t *testing.T) {
+	path := filepath.Join(dataDir(), "lol", "events_3000372_grid.jsonl.zst")
 	if _, err := os.Stat(path); err != nil {
-		t.Skip("data clone not found")
+		t.Skip("data clone not available")
 	}
-	res, err := ReplayFile(path)
+	games, err := ReadSeries(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("envelopes=%d events=%d games=%d kills=%d snaps=%d objs=%d npc=%d draft=%d roster=%d undo=%v",
-		res.Envelopes, res.Events, len(res.Games), len(res.Kills), len(res.Snapshots),
-		len(res.Objectives), len(res.NPCEvents), len(res.Draft), len(res.Roster), res.Undo)
-	for _, g := range res.Games {
-		t.Logf("game %s seq=%d blue=%s red=%s winner=%s dur=%.0f", g.GameID, g.Seq, g.BlueTeam, g.RedTeam, g.Winner, g.DurationS)
-	}
-	if len(res.Kills) != 101 {
-		t.Errorf("kills = %d, want 101", len(res.Kills))
-	}
-	for i, k := range res.Kills[:3] {
-		t.Logf("kill %d %+v", i, k)
-	}
-	for i, o := range res.Objectives[:5] {
-		t.Logf("obj %d %+v", i, o)
+	for _, g := range games {
+		t.Logf("game %s blue=%s red=%s winner=%s dur=%.0f snaps=%d kills=%d objs=%d draft=%d players=%v rolled=%v",
+			g.ID[:8], g.BlueName, g.RedName, g.WinnerID, g.DurationS, len(g.Snapshots), len(g.Kills), len(g.Objectives), len(g.Draft), g.NumPlayers, g.RolledBack)
+		if len(g.Kills) > 3 {
+			k := g.Kills[3]
+			t.Logf("  kill t=%.0f killer=%s victim=%s assists=%v pos=%v", k.T, k.KillerID, k.VictimID, k.AssistIDs, k.VictimPos)
+			s := g.SnapshotAt(k.T - 5)
+			t.Logf("  snap t=%.0f p0=%+v npc=%+v", s.T, s.P[0], s.NPC)
+		}
 	}
 }

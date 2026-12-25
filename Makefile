@@ -1,58 +1,59 @@
+# Fights We Should Win — common tasks.
+# The GRID data clone lives next to this repo; never inside it.
 STL_DATA_DIR ?= ../stl-hackathon-2026-grid-starter
-export STL_DATA_DIR
-PY := training/.venv/bin/python
+FWS_DB       ?= .cache/fws.duckdb
+export STL_DATA_DIR FWS_DB
 
-.PHONY: all build web pipeline ingest fights train score serve dev mcp test check-data gate1 docker clean
+.PHONY: all build hooks data ingest train score web run mcp test check-data gate1 docker clean
 
-all: build web
+all: hooks build web data
 
-build:
+build:            ## compile the Go commands into bin/
 	go build -o bin/ ./cmd/...
 
-web:
-	cd web && npm install --no-audit --no-fund && npm run build
+hooks:            ## install the pre-commit hook that blocks licensed data
+	@mkdir -p .git/hooks && cp scripts/check-no-data.sh .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+	@echo "pre-commit data guard installed"
 
-$(PY):
-	python3 -m venv training/.venv && $(PY) -m pip install -q -r training/requirements.txt
+ingest: build     ## replay every LoL feed into DuckDB (fights + features)
+	./bin/ingest -data $(STL_DATA_DIR) -db $(FWS_DB)
 
-# Full pipeline: GRID feeds -> DuckDB -> fights -> model -> scores
-pipeline: build $(PY) ingest fights train score
+train:            ## fit + calibrate the model, write model/model.json (needs uv)
+	uv run --project training python training/train.py --db $(FWS_DB)
 
-ingest:
-	./bin/ingest
+score: build      ## score every fight with model/model.json
+	./bin/score -db $(FWS_DB)
 
-fights:
-	./bin/fights
+data: ingest score ## build the local cache with the committed model
 
-train: $(PY)
-	$(PY) training/train.py
+web:              ## build the React app into web/dist
+	npm --prefix web ci --no-audit --no-fund && npm --prefix web run build
 
-score:
-	./bin/fights -score-only
+run: build        ## serve API + web + MCP (HTTP) on :8080
+	./bin/api -db $(FWS_DB)
 
-serve: build
-	./bin/api
-
-# API on :8080 plus Vite dev server on :5173
-dev: build
-	./bin/api & cd web && npm run dev
-
-mcp: build
-	./bin/mcp
+mcp: build        ## MCP server over stdio (for JetBrains Air / Junie / Claude)
+	./bin/mcp -db $(FWS_DB)
 
 test:
 	go test ./...
+	node --experimental-strip-types --test web/*.test.mjs
 
-# Print 30 random teamfights for the Gate 1 hand check (output stays local).
-gate1:
-	$(PY) scripts/gate1_sample.py
+gate1:            ## 30 random teamfights to hand-check (writes .cache/gate1_checklist.md)
+	uv run --project training python training/sample_fights.py --db $(FWS_DB)
 
-# The starter repo's check: must print nothing.
-check-data:
-	@git ls-files | grep -Ei '\.(zst|jsonl|parquet|sqlite|duckdb)$$|stl-hackathon-2026-grid-starter' && exit 1 || echo "ok: no data files tracked"
+check-data:       ## fail if any licensed data is tracked by git
+	@! git ls-files | grep -Ei '\.(zst|jsonl|parquet|sqlite|duckdb)$$|stl-hackathon-2026-grid-starter' && echo "OK: no data files tracked"
 
 docker:
 	docker compose up --build
 
 clean:
-	rm -rf bin web/dist .cache training/model.json
+	rm -rf bin web/dist .cache/fws.duckdb*
+
+.PHONY: demo
+demo: build
+	npm --prefix web run build
+	./bin/ingest -demo -db .cache/practice.duckdb
+	./bin/score -db .cache/practice.duckdb -model model/demo.json
+	./bin/api -addr 127.0.0.1:8081 -db .cache/practice.duckdb -model model/demo.json

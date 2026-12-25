@@ -1,0 +1,11 @@
+{
+  "version": "demo-v1",
+  "kind": "illustrative",
+  "features": ["nw_diff_k","near_diff","ult_diff","minute","nw_x_minute"],
+  "labels": {"nw_diff_k":"Gold lead","near_diff":"Players at the fight","ult_diff":"Ultimates ready","minute":"Minute","nw_x_minute":"Gold × minute"},
+  "interactions": {"nw_x_minute":["nw_diff_k","minute"]},
+  "mean": [0,0,0,0,0],
+  "scale": [1,1,1,1,1],
+  "coef": [0.4,0.3,0.2,0,-0.004],
+  "intercept": 0
+}

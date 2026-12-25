@@ -1,0 +1,232 @@
+{
+  "version": "lr-202612241634",
+  "kind": "logistic_regression",
+  "features": [
+    "nw_diff_k",
+    "level_diff",
+    "alive_diff",
+    "near_diff",
+    "ult_diff",
+    "minute",
+    "depth",
+    "zone_pit",
+    "zone_river",
+    "zone_jungle",
+    "zone_base",
+    "obj_near",
+    "drake_diff",
+    "soul_point_diff",
+    "baron_buff_diff",
+    "elder_buff_diff",
+    "tower_diff",
+    "nw_x_minute"
+  ],
+  "labels": {
+    "nw_diff_k": "Gold lead",
+    "level_diff": "Avg level lead",
+    "alive_diff": "Players alive",
+    "near_diff": "Players at the fight",
+    "ult_diff": "Ultimates ready",
+    "minute": "Game minute",
+    "depth": "Fighting on enemy half",
+    "zone_pit": "Objective pit",
+    "zone_river": "River",
+    "zone_jungle": "Jungle",
+    "zone_base": "Base",
+    "obj_near": "Live objective nearby",
+    "drake_diff": "Dragon lead",
+    "soul_point_diff": "Soul point",
+    "baron_buff_diff": "Baron buff",
+    "elder_buff_diff": "Elder buff",
+    "tower_diff": "Tower lead",
+    "nw_x_minute": "Gold lead x minute"
+  },
+  "interactions": {
+    "nw_x_minute": [
+      "nw_diff_k",
+      "minute"
+    ]
+  },
+  "mean": [
+    0.317005,
+    0.008981,
+    -0.004678,
+    0.015086,
+    0.029821,
+    24.03814,
+    0.020747,
+    0.146065,
+    0.223132,
+    0.202783,
+    0.121389,
+    0.33996,
+    -0.357736,
+    -0.085487,
+    0.006783,
+    -0.003859,
+    0.269559,
+    7.994382
+  ],
+  "scale": [
+    5.249331,
+    0.793986,
+    0.772269,
+    1.012439,
+    1.1123,
+    8.845595,
+    0.280862,
+    0.353171,
+    0.416346,
+    0.402072,
+    0.326579,
+    0.473695,
+    1.88838,
+    0.647811,
+    0.455685,
+    0.119872,
+    2.997478,
+    153.627005
+  ],
+  "coef": [
+    1.09348,
+    0.646549,
+    0.072674,
+    0.370928,
+    -0.015067,
+    -0.031567,
+    0.007698,
+    0.006484,
+    0.009398,
+    0.041442,
+    0.030802,
+    0.044204,
+    0.242744,
+    0.081572,
+    0.107279,
+    0.170284,
+    0.107424,
+    -0.569494
+  ],
+  "intercept": 0.065895,
+  "C": 0.5,
+  "trained_on": {
+    "fights": 8551,
+    "series": 728
+  },
+  "holdout": {
+    "model": {
+      "log_loss": 0.5179,
+      "brier": 0.1712,
+      "auc": 0.8237,
+      "n": 1664
+    },
+    "gold_only": {
+      "log_loss": 0.5444,
+      "brier": 0.1831,
+      "auc": 0.7967,
+      "n": 1664
+    },
+    "with_hp": {
+      "log_loss": 0.5179,
+      "brier": 0.1713,
+      "auc": 0.8236,
+      "n": 1664
+    },
+    "oof": {
+      "log_loss": 0.5186,
+      "brier": 0.1727,
+      "auc": 0.8213,
+      "n": 8551
+    },
+    "calibration": [
+      {
+        "lo": 0.0,
+        "hi": 0.1,
+        "n": 779,
+        "mean_p": 0.0493,
+        "win_rate": 0.0642
+      },
+      {
+        "lo": 0.1,
+        "hi": 0.2,
+        "n": 676,
+        "mean_p": 0.1491,
+        "win_rate": 0.1346
+      },
+      {
+        "lo": 0.2,
+        "hi": 0.3,
+        "n": 699,
+        "mean_p": 0.2517,
+        "win_rate": 0.2475
+      },
+      {
+        "lo": 0.3,
+        "hi": 0.4,
+        "n": 791,
+        "mean_p": 0.3509,
+        "win_rate": 0.3224
+      },
+      {
+        "lo": 0.4,
+        "hi": 0.5,
+        "n": 1043,
+        "mean_p": 0.4519,
+        "win_rate": 0.4477
+      },
+      {
+        "lo": 0.5,
+        "hi": 0.6,
+        "n": 1168,
+        "mean_p": 0.548,
+        "win_rate": 0.5497
+      },
+      {
+        "lo": 0.6,
+        "hi": 0.7,
+        "n": 987,
+        "mean_p": 0.6481,
+        "win_rate": 0.6687
+      },
+      {
+        "lo": 0.7,
+        "hi": 0.8,
+        "n": 775,
+        "mean_p": 0.749,
+        "win_rate": 0.7703
+      },
+      {
+        "lo": 0.8,
+        "hi": 0.9,
+        "n": 795,
+        "mean_p": 0.8517,
+        "win_rate": 0.8516
+      },
+      {
+        "lo": 0.9,
+        "hi": 1.0,
+        "n": 838,
+        "mean_p": 0.9482,
+        "win_rate": 0.9368
+      }
+    ],
+    "max_calibration_gap": 0.0285,
+    "temporal": {
+      "cutoff": "2026-02-02T15:45:00",
+      "train_series": 582,
+      "test_series": 146,
+      "model": {
+        "log_loss": 0.527,
+        "brier": 0.1761,
+        "auc": 0.8124,
+        "n": 1753
+      },
+      "gold_only": {
+        "log_loss": 0.5481,
+        "brier": 0.1859,
+        "auc": 0.7879,
+        "n": 1753
+      }
+    }
+  }
+}

@@ -1,15 +1,9 @@
 #!/bin/sh
-# pre-commit hook: blocks commits that would add GRID data or anything derived from it.
-# The GRID data license forbids redistribution; committing it to a pushed repo redistributes it.
-PATTERN='\.(zst|jsonl|parquet|sqlite|duckdb|wal)$|stl-hackathon-2026-grid-starter|^\.cache/|(^|/)meta/.*\.csv$|series\.csv$|^training/.*\.csv$'
-
-if git diff --cached --name-only --diff-filter=ACMR | grep -Ei "$PATTERN"; then
-  echo "pre-commit: refusing to commit GRID data or derived extracts (files listed above)." >&2
+# Blocks commits that would include licensed GRID data or anything derived from it.
+# Install with: make hooks
+bad=$( { git diff --cached --name-only --diff-filter=ACMR; git ls-files; } | sort -u | grep -Ei '\.(zst|jsonl|parquet|sqlite|duckdb|wal)$|^training/.*\.csv$|^training/model\.json$|(^|/)\.env(\.|$)|stl-hackathon-2026-grid-starter|(^|/)meta/.*\.csv$|series\.csv$|\.cache/' )
+if [ -n "$bad" ]; then
+  echo "pre-commit: refusing to commit licensed data files:" >&2
+  echo "$bad" >&2
   exit 1
 fi
-# The starter repo's own check, over everything already tracked.
-if git ls-files | grep -Ei '\.(zst|jsonl|parquet|sqlite|duckdb)$|stl-hackathon-2026-grid-starter'; then
-  echo "pre-commit: data files are already tracked; remove them from history before pushing." >&2
-  exit 1
-fi
-exit 0

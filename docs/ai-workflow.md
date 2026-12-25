@@ -1,6 +1,68 @@
 # AI workflow log
 
-A dated log of which agent or JetBrains tool did what, what it got right, and what was fixed. Feeds the bonus-prize write-up and the "which JetBrains tools did what" part of the submission.
+A dated log of which AI agent did what, what it got right, and what had to be fixed. It feeds the "which JetBrains tools did what" part of the submission and the AI-workflow bonus write-up. Add an entry per working session, including sessions in GoLand, PyCharm, WebStorm, DataGrip, Junie or Air.
+
+Verify the data-handling settings of any external provider before using licensed inputs. Local tests here do not verify account-level retention settings.
+
+---
+
+## 2026-12-06 · Claude Code (Claude Opus 5.5, terminal agent): first end-to-end build
+
+**Task.** Implement the architecture and implementation plan: ingest → fights → model → API/MCP/agent → web app, using the local data clone.
+
+**What the agent did**
+- Read the starter repo's `AGENTS.md`/`README.md` rules first, then inspected one Cloud9 Kia feed to confirm the schema before writing code. It found that every event's partial state carries all ten players' positions and net worth, which made per-second snapshots possible (the plan assumed positions only at kills).
+- Wrote the Go replay, fight detector, DuckDB store, scorer, query layer, REST API, MCP server (official Go SDK, stdio and HTTP), and the coach agent (Claude via the Anthropic Go SDK, manual tool-use loop over the same tool registry as MCP).
+- Wrote `training/train.py` (series-grouped split, gold-only baseline, 5-fold out-of-fold calibration, `model.json` export) and the React app.
+- Added tests: unit tests on synthetic games (no data needed) and integration tests for the REST routes, MCP round trip and all tools against the local cache.
+
+**Caught and fixed during the session**
+- **Target leakage:** the first model's "depth" feature used the kill centroid, which drifts toward the loser's base. It was the #3 feature. Moved it to pre-fight positions; the coefficient fell from +0.68 to +0.01.
+- **Misleading health feature:** health correlated negatively with winning because it refreshes on respawn. Kept it as context and left it out of the model.
+- DuckDB `USING SAMPLE` sampled before the `WHERE` filter, so the fan-mode endpoint sometimes found nothing. Replaced with `ORDER BY random()`.
+
+**Checkpoints reached:** full-pack ingest about 4 s; 0 winner mismatches against `meta/games.csv`; Gate 2 passes (beats gold-only, max calibration gap 3.7 points); `go test ./...` green.
+
+**Still for a human:** the Gate 1 hand check (`make gate1`), checking the UI in a browser, testing the agent with an API key, a clean-clone Docker test (Gate 3), and confirming in Discord whether a hosted demo is allowed.
+
+## 2026-12-24 · Match preparation and IntelliJ IDEA
+
+**Task.** Turn fight review into a workflow a coach can use before Game 1 and throughout a Fearless series. Codex worked through the [seven-step plan](implementation-plan.md) in the existing Go and React project.
+
+**What worked.** Keeping the analysis in the Go query layer let the web app, MCP and optional coach share the same draft counts. A separate generator made the exercise repeatable without the licensed clone. Tests can now create fictional meetings, hide one, enforce a time cutoff, then check the result after reveal.
+
+**How IntelliJ IDEA helped.** We ran the IntelliJ IDEA 2026.3.1 command-line formatter on seven new frontend files and its inspection runner with [MatchPrep.xml](../.idea/inspectionProfiles/MatchPrep.xml) on a source-only copy of the frontend. The findings prompted an explicit React type import, a fix to promise handling, simpler regular expressions and better error handling for the scenario request. We repeated the inspection and checked those fixes. Dynamic hash links and some style and symbol warnings still needed manual review. The app and its tests were run separately from IDE inspection.
+
+**What needed correction.** A browser check caught UTC dates changing between the challenge and replay, and opponent context being lost in navigation. Rendering the full five-game PDF exposed a missing arrow glyph. A new regression test then reproduced a more consequential problem in our original model. Moving only the last kill changed an earlier objective-proximity feature. We switched to the opening positions, reran the test and refit the model in an isolated cache. All 24,673 fight outcomes stayed the same. One more Cloud9 fight crossed the 65% threshold. Held-out log loss was 0.5179, with a maximum out-of-fold calibration gap of 2.85 percentage points.
+
+**Boundaries.** The historical exercise limits scouting evidence by date. The model is retrospective. Live paid agent use, data-sharing permissions and public submission are separate from the local checks.
+
+## 2026-12-25 · Test the recommendation, then test the handoff
+
+A five-game regression test passed while the real browser still suggested Jhin in jungle. The original implementation assumed roster order indicated role. We compared role counts across histories and found that roster order varied. The revised ingest uses early lane occupancy and relative gold to infer roles. A shuffled-roster test checks that the same ten roster slots can produce different assignments and that missing observations remain unassigned.
+
+The automated [Chromium check](../scripts/browser_check.py) covers role coverage, saved drafts, citations, the replay scenario, review file handling, PDF download and narrow screens. In the real-data walkthrough, selecting Lucian initially excluded banned games from the accompanying advice. The comparison was correct but the text conflicted with it. Keeping the other filters and relaxing just that champion condition fixed the contradiction. A fixture test checks the exact alternate opener.
+
+### IntelliJ IDEA inspection
+
+Using IntelliJ IDEA 2026.3.1, the MatchPrep profile reported `ExceptionCaughtLocallyJS` on the review import in `Playbook.tsx`. Line 88 threw an error inside a block that immediately caught it. Moving the size check before parsing made the limit explicit.
+
+```diff
+- if(file.size>1_000_000)throw Error("Review must be under 1 MB.");
++ if(file.size>1_000_000){notify("Review must be under 1 MB.");return}
+```
+
+A repeat inspection on the frontend source copy produced zero findings in that check. Other inspection categories covered hash anchors, CSS selectors, global symbols and package installation in the source-only copy. We exercised navigation and both valid and oversized imports in Chromium. The [validation protocol](validation.md) records the remaining human checks.
+
+## 2026-12-25 · Testing recommendations and study consent
+
+Codex used the [evidence plan](evidence-plan.md) to evaluate the planner before every eligible turn. A regression test showed the advice could choose one arbitrary fallback from three equally common responses. The corrected advice displays the tie. A local Chromium check confirmed that opening pairs tied in the last ten head-to-head Game 1s with Lucian banned. Filtering to four meetings left one observed response.
+
+The [IntelliJ walkthrough](../AI_SHOWCASE.md) covers a separate guard on imported study files. We ran the formatter with the default scheme and the shared inspection profile on source copies. A test in an isolated variant demonstrated why the suggested simplification would change behavior on malformed JSON. The standalone study and the practice app then passed their browser checks. No participant data was collected.
+
+## Earlier fight engine (December 7 build)
+
+These results use the original detector and model. The current engine uses different features and thresholds. See [the current methodology](methodology.md).
 
 ## 2026-12-07 — Claude Code (Claude Opus 5.5): end-to-end build from the plan
 
@@ -40,14 +102,3 @@ A dated log of which agent or JetBrains tool did what, what it got right, and wh
 - Print styles for the opponent report (A4 landscape, light colors, no controls, grids kept side by side); data notice on the coach screen and README.
 
 **Not yet verified:** the printed report in a browser's print preview.
-
-## Template for later entries
-
-```
-## YYYY-MM-DD — <tool / agent> (<IDE>)
-**Task:**
-**What it got right:**
-**What I fixed:**
-```
-
-Planned JetBrains entries: GoLand (debugger on state replay, profiler on ingest), PyCharm (calibration notebook), WebStorm (UI), DataGrip (DuckDB exploration of `team_fights`), Air (parallel agents: MCP tools vs UI screens), Junie (see `.junie/guidelines.md`).

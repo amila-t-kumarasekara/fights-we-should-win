@@ -72,15 +72,18 @@ type Config struct {
 //	FWS_LLM_API_KEY   API key for the OpenAI-compatible endpoint (falls back to OPENAI_API_KEY;
 //	                  may be empty for local servers such as Ollama)
 //
-// FWS_MODEL is accepted as an older alias for FWS_LLM_MODEL. The Anthropic
+// FWS_AGENT_MODEL is accepted as an alias. FWS_MODEL names the fight model file. The Anthropic
 // adapter reads its key from ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN.
 // It returns ok=false when no provider is configured.
 func ConfigFromEnv() (Config, bool, error) {
 	c := Config{
 		Provider: strings.ToLower(strings.TrimSpace(os.Getenv("FWS_LLM_PROVIDER"))),
-		Model:    firstEnv("FWS_LLM_MODEL", "FWS_MODEL"),
+		Model:    firstEnv("FWS_LLM_MODEL", "FWS_AGENT_MODEL"),
 		BaseURL:  os.Getenv("FWS_LLM_BASE_URL"),
 		APIKey:   firstEnv("FWS_LLM_API_KEY", "OPENAI_API_KEY"),
+	}
+	if os.Getenv("FWS_AGENT") == "off" {
+		return Config{}, false, nil
 	}
 	hasAnthropic := os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("ANTHROPIC_AUTH_TOKEN") != ""
 	if c.Provider == "" {

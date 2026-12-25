@@ -1,19 +1,21 @@
 #!/bin/sh
-# First start: build the cache from the mounted data clone. Later starts reuse it.
+# Builds the local fight cache from the judge's own data clone on first run,
+# then serves the app, the API and the MCP endpoint.
 set -e
+if [ "${FWS_DEMO:-}" = 1 ]; then
+  export FWS_AGENT=off
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY FWS_LLM_API_KEY
+  ./bin/ingest -demo -db /tmp/practice.duckdb
+  ./bin/score -db /tmp/practice.duckdb -model model/demo.json
+  exec ./bin/api -db /tmp/practice.duckdb -model model/demo.json -web web/dist
+fi
 if [ ! -f "$STL_DATA_DIR/lol/series.csv" ]; then
   echo "GRID data not found at $STL_DATA_DIR. Set STL_DATA_DIR to your stl-hackathon-2026-grid-starter clone." >&2
   exit 1
 fi
-mkdir -p "$(dirname "$FWS_DB")"
-if [ ! -f "$FWS_DB" ] || [ ! -f "$FWS_MODEL_JSON" ] || [ "$FWS_REBUILD" = "1" ]; then
-  echo "== ingest: replaying GRID feeds into $FWS_DB"
-  ingest -data "$STL_DATA_DIR" -db "$FWS_DB"
-  echo "== fights: detecting fights and features"
-  fights -db "$FWS_DB" -model "$FWS_MODEL_JSON"
-  echo "== train: fitting the win model"
-  /opt/venv/bin/python training/train.py --db "$FWS_DB" --out "$FWS_MODEL_JSON"
-  echo "== score: scoring fights with the trained model"
-  fights -db "$FWS_DB" -model "$FWS_MODEL_JSON" -score-only
+if [ ! -f "$FWS_DB.setup-v5" ] || [ ! -f "$FWS_DB" ] || [ -n "$FWS_REINGEST" ]; then
+  ./bin/ingest -data "$STL_DATA_DIR" -db "$FWS_DB"
+  ./bin/score -db "$FWS_DB" -model model/model.json
+  touch "$FWS_DB.setup-v5"
 fi
-exec api
+exec ./bin/api -db "$FWS_DB" -model model/model.json -web web/dist

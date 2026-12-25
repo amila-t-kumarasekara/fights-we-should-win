@@ -12,25 +12,26 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amilak/fights-we-should-win/internal/mcpserver"
+	"fws/internal/tools"
 )
 
-const systemPrompt = `You are the analyst inside "Fights We Should Win", a League of Legends coaching tool built on GRID esports data
-(LCS, LCK, LEC, LTA; 2025-2026 seasons). You answer coaching staff questions about teamfights.
+const systemPrompt = `You are the fight analyst for a professional League of Legends coaching staff. You answer questions about teamfights using the tools provided, which read a database of every fight in the 2025-2026 LCK, LEC, LTA and LCS seasons, each scored with a retrospective fight model.
 
-How the data works:
-- A teamfight is a cluster of 3+ kills (or 2 kills with 3+ players per side) close in time and space.
-- Each fight has p_win: the team's pre-fight win chance from a calibrated logistic model (gold, levels, numbers, ultimates, dragons, position).
-- "Should-win" = p_win >= 0.65 and the team lost the fight. FPAE = actual fight wins minus expected wins.
-- Loss tags are rule-based: outnumbered start (with "picked before the fight" when a pick caused it), late arrival, carry caught first, ultimates down, fought off objective, overextended, objective given up. A lost fight can have several tags or none.
-- Ultimate readiness is estimated from cooldowns because the feed does not report it directly; positions exist only at event moments.
+Key terms:
+- p_win: the team's estimated chance to win the fight, estimated retrospectively using gold and ultimates at -5s, players at -1s, the first death location and objective proximity around the opening positions. Never present it as a live prediction.
+- Should-win fight: p_win >= 0.65 and the team lost it.
+- FPAE (fight performance above expected): actual fight wins minus expected wins. Positive means the team wins more fights than its setups predict.
+- Loss tags (rule-based): outnumbered_start, late_arrival, carry_caught_first, ultimates_down, fought_off_objective, isolated_carry, enemy_base, objective_conceded, two_early_deaths, picked_before, overextended, objective_given_up.
 
 Rules:
-- Use the tools for every number. Never invent or estimate statistics; if a tool did not return it, do not state it.
-- Cite fights by writing their ids in square brackets, e.g. [3000374-g4-10]. Cite every fight you describe.
-- If a filter returns nothing, say so plainly and suggest a broader filter.
-- "Our team"/"we" means the team in the context line when one is given.
-- Be concise and concrete: a short answer, then 2-5 bullet points a coach can act on. No preamble.`
+- Every number you state must come from a tool result in this conversation. Never estimate or invent numbers, players, dates or fights.
+- When you mention a specific fight, cite it as [fight:<fight_id>] using the exact ID from a tool result. Cite 2-5 representative fights for any pattern you claim.
+- For draft questions use scout_draft. Report game counts separately from fight records. Treat patterns as associations and flag small samples.
+- If a search returns nothing, say so plainly and suggest a broader filter.
+- Resolve team names with list_teams when unsure. Default to teamfights. If the user says "this split" or "this year" without naming one, use the most recent event for that team from the tool results and say which one you used.
+- Keep answers short and practical for a coach: lead with the answer, then the evidence, then one or two suggestions for review. Use plain sentences and short bullet lists; no tables.`
+
+var citeRe = regexp.MustCompile(`\[fight:([A-Za-z0-9-]+)\]`)
 
 // maxSteps bounds the tool loop.
 const maxSteps = 10
@@ -43,10 +44,12 @@ type Turn struct {
 
 // ToolCall records a tool the agent used, for the UI trace.
 type ToolCall struct {
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"`
-	Error string          `json:"error,omitempty"`
-	MS    int64           `json:"ms"`
+	Name    string          `json:"name"`
+	Input   json.RawMessage `json:"input"`
+	Error   string          `json:"error,omitempty"`
+	OK      bool            `json:"ok"`
+	Summary string          `json:"summary"`
+	MS      int64           `json:"ms"`
 }
 
 // Answer is the agent's reply.
@@ -62,23 +65,26 @@ type Answer struct {
 type Coach struct {
 	p      Provider
 	defs   []ToolDef
-	byName map[string]mcpserver.Tool
+	byName map[string]tools.Tool
 }
 
 // New creates a coach over a provider and the tool registry.
-func New(p Provider, tools []mcpserver.Tool) *Coach {
-	c := &Coach{p: p, byName: map[string]mcpserver.Tool{}}
-	for _, t := range tools {
+func New(p Provider, registry []tools.Tool) *Coach {
+	c := &Coach{p: p, byName: map[string]tools.Tool{}}
+	for _, t := range registry {
 		c.byName[t.Name] = t
-		c.defs = append(c.defs, ToolDef{Name: t.Name, Description: t.Description, Schema: t.Schema})
+		var schema map[string]any
+		raw, err := json.Marshal(t.Schema)
+		if err != nil || json.Unmarshal(raw, &schema) != nil || schema == nil {
+			panic("invalid tool schema: " + t.Name)
+		}
+		c.defs = append(c.defs, ToolDef{Name: t.Name, Description: t.Description, Schema: schema})
 	}
 	return c
 }
 
 // Provider returns the configured backend name and model.
 func (c *Coach) Provider() (string, string) { return c.p.Name(), c.p.Model() }
-
-var citeRe = regexp.MustCompile(`\[(\d+-g\d+-\d+)\]`)
 
 // Ask runs the tool loop for one question.
 func (c *Coach) Ask(ctx context.Context, history []Turn, question, teamContext string) (*Answer, error) {
@@ -121,6 +127,10 @@ func (c *Coach) Ask(ctx context.Context, history []Turn, question, teamContext s
 			tc := ToolCall{Name: call.Name, Input: call.Input, MS: time.Since(start).Milliseconds()}
 			if isErr {
 				tc.Error = out
+				tc.Summary = "Tool error"
+			} else {
+				tc.OK = true
+				tc.Summary = fmt.Sprintf("%d ms", tc.MS)
 			}
 			ans.ToolCalls = append(ans.ToolCalls, tc)
 			results = append(results, ToolResult{CallID: call.ID, Content: out, IsError: isErr})
@@ -145,7 +155,7 @@ func (c *Coach) run(ctx context.Context, name string, raw json.RawMessage) (stri
 	if len(raw) > 0 && !json.Valid(raw) {
 		return "INVALID_JSON: tool input was not valid JSON", true
 	}
-	out, err := t.Run(ctx, raw)
+	out, err := t.Call(ctx, raw)
 	if err != nil {
 		return fmt.Sprintf("tool error: %v", err), true
 	}

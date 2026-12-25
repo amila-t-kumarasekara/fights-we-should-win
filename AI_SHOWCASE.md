@@ -14,11 +14,11 @@ We added three review tags for a player getting picked before a fight, a team ov
 2. Change one detail. Ten seconds earlier, a red player dies away from the fight and is still down when it starts.
 3. Check that red now gets both the outnumbered and prior-pick tags. The coach has a reason to rewind ten seconds.
 
-In the [documented evaluation](https://github.com/amila-t-kumarasekara/fights-we-should-win/blob/7766698fe154f6a68fccbbdb01324a1c926e4607/docs/ai-workflow.md), the number of favored losses with at least one review tag rose from **600 to 764 out of 961**. That gave a coach a starting point for 164 additional reviews. The tags are prompts for film review. They cannot establish what caused a loss.
+In the [earlier engine’s documented evaluation](https://github.com/amila-t-kumarasekara/fights-we-should-win/blob/7766698fe154f6a68fccbbdb01324a1c926e4607/docs/ai-workflow.md), the number of favored losses with at least one review tag rose from **600 to 764 out of 961**. That gave a coach a starting point for 164 additional reviews. The tags are prompts for film review. They cannot establish what caused a loss.
 
 ## IntelliJ IDEA and Codex · When a shorter check accepted the wrong answer
 
-For the separate coach-study prototype shown in the demo, I used **OpenAI Codex** to help implement and test the importer. **IntelliJ IDEA 2026.3.1** inspected the TypeScript code using the shared MatchPrep profile. Its `PointlessBooleanExpressionJS` inspection suggested shortening a consent check.
+For the [coach study](docs/coach-study.md) shown in the demo, I used **OpenAI Codex** to help implement and test the importer. **IntelliJ IDEA 2026.3.1** inspected the TypeScript code using the shared MatchPrep profile. Its `PointlessBooleanExpressionJS` inspection suggested shortening a consent check.
 
 The declared type was Boolean, but a file can supply the string `"false"`. JavaScript treats that nonempty string as truthy. I tested the suggestion in an isolated copy before changing the importer.
 
@@ -50,3 +50,14 @@ console.log(acceptedByGuard);      // [true]
 ```
 
 Both examples changed how I review AI-assisted work. For a coaching rule, I change one event and look for a different explanation. For an import rule, I try a value the type declaration says should never arrive. Those small tests decide which suggestions make it into the tool.
+
+## Reproduce the inspection
+
+The [original XML](docs/inspection/consent.xml), [inspection transcript](docs/inspection/workflow.txt), [input guard](web/src/study.ts) and [regression test](web/study.test.mjs) document the complete check. With Node 24, Python 3.10+ and IntelliJ IDEA with JavaScript support, run these commands from the project root.
+
+```sh
+python3 scripts/idea_review.py
+node --test web/study.test.mjs
+```
+
+Set `IDEA_INSPECT` to the location of your IntelliJ inspection launcher if needed. The script creates isolated copies, reproduces the original warning, tests the proposed change separately and repeats the inspection with the strict guard. No participant files or licensed database are needed. See the [current evaluation](docs/draft-validation.md) for the consolidated draft planner.

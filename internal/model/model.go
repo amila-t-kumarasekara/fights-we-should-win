@@ -1,5 +1,6 @@
-// Package model loads the logistic-regression win model exported by
-// training/train.py and scores fights with per-feature contributions.
+// Package model loads model.json (exported by training/train.py) and scores
+// fights without Python. Every prediction splits into per-feature
+// contributions in log-odds, relative to an average fight.
 package model
 
 import (
@@ -10,29 +11,27 @@ import (
 	"sort"
 )
 
-// Model is the exported logistic regression on standardized features.
-// p(blue wins) = sigmoid(intercept + sum_i coef_i * (x_i - mean_i) / scale_i)
 type Model struct {
-	Version   string             `json:"version"`
-	Features  []string           `json:"features"`
-	Labels    map[string]string  `json:"labels"`
-	Mean      []float64          `json:"mean"`
-	Scale     []float64          `json:"scale"`
-	Coef      []float64          `json:"coef"`
-	Intercept float64            `json:"intercept"`
-	Metrics   map[string]any     `json:"metrics"`
-	Baseline  map[string]float64 `json:"baseline,omitempty"`
+	Version      string               `json:"version"`
+	Kind         string               `json:"kind"`
+	Features     []string             `json:"features"`
+	Labels       map[string]string    `json:"labels"`
+	Interactions map[string][2]string `json:"interactions"`
+	Mean         []float64            `json:"mean"`
+	Scale        []float64            `json:"scale"`
+	Coef         []float64            `json:"coef"`
+	Intercept    float64              `json:"intercept"`
+	TrainedOn    map[string]int       `json:"trained_on"`
+	Holdout      json.RawMessage      `json:"holdout"`
 }
 
-// Contribution is one feature's push on the log-odds, from blue's view.
 type Contribution struct {
 	Feature string  `json:"feature"`
 	Label   string  `json:"label"`
 	Value   float64 `json:"value"`
-	Logit   float64 `json:"logit"`
+	Contrib float64 `json:"contrib"` // log-odds toward blue
 }
 
-// Load reads model.json.
 func Load(path string) (*Model, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -44,45 +43,33 @@ func Load(path string) (*Model, error) {
 	}
 	n := len(m.Features)
 	if len(m.Mean) != n || len(m.Scale) != n || len(m.Coef) != n {
-		return nil, fmt.Errorf("model.json: feature arrays have different lengths")
+		return nil, fmt.Errorf("model.json: %d features but %d/%d/%d mean/scale/coef", n, len(m.Mean), len(m.Scale), len(m.Coef))
 	}
 	return &m, nil
 }
 
-// Fallback is a gold-only model used before training has run.
-func Fallback() *Model {
-	return &Model{
-		Version:  "fallback-gold-only",
-		Features: []string{"nw_diff_k"},
-		Labels:   map[string]string{"nw_diff_k": "Net-worth lead (k gold)"},
-		Mean:     []float64{0}, Scale: []float64{1}, Coef: []float64{0.25},
-	}
-}
-
-func sigmoid(z float64) float64 { return 1 / (1 + math.Exp(-z)) }
-
-// Score returns p(blue wins) and contributions sorted by absolute size.
-// Missing features are treated as their training mean (zero contribution).
-func (m *Model) Score(x map[string]float64) (float64, []Contribution) {
+// Score returns P(blue wins) and contributions sorted by magnitude. raw
+// holds base feature values by name; interactions are derived here.
+func (m *Model) Score(raw map[string]float64) (float64, []Contribution, error) {
 	z := m.Intercept
-	cs := make([]Contribution, 0, len(m.Features))
+	out := make([]Contribution, 0, len(m.Features))
 	for i, f := range m.Features {
-		v, ok := x[f]
+		v, ok := raw[f]
 		if !ok {
-			v = m.Mean[i]
+			pair, isInt := m.Interactions[f]
+			if !isInt {
+				return 0, nil, fmt.Errorf("missing feature %q", f)
+			}
+			v = raw[pair[0]] * raw[pair[1]]
 		}
-		s := m.Scale[i]
-		if s == 0 {
-			s = 1
-		}
-		c := m.Coef[i] * (v - m.Mean[i]) / s
+		c := m.Coef[i] * (v - m.Mean[i]) / m.Scale[i]
 		z += c
 		label := m.Labels[f]
 		if label == "" {
 			label = f
 		}
-		cs = append(cs, Contribution{Feature: f, Label: label, Value: v, Logit: c})
+		out = append(out, Contribution{Feature: f, Label: label, Value: v, Contrib: c})
 	}
-	sort.Slice(cs, func(i, j int) bool { return math.Abs(cs[i].Logit) > math.Abs(cs[j].Logit) })
-	return sigmoid(z), cs
+	sort.Slice(out, func(a, b int) bool { return math.Abs(out[a].Contrib) > math.Abs(out[b].Contrib) })
+	return 1 / (1 + math.Exp(-z)), out, nil
 }

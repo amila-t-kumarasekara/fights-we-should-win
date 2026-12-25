@@ -1,123 +1,84 @@
-import { useSearchParams } from "react-router-dom";
-import { api } from "../api";
-import FightTable from "../components/FightTable";
-import { useApp, useAsync } from "../state";
+import { useState } from "react";
+import { api, mmss, shortDate, zoneName } from "../api";
+import type { Ctx } from "../App";
+import { Loader, PBar, Result, Tags, TAG_LABELS, useLoad } from "../components/ui";
+import { scopeLabel } from "./Dashboard";
 
-const ZONES: [string, string][] = [
-  ["", "Any zone"],
-  ["dragon_pit,bot_river", "Around Dragon"],
-  ["baron_pit,top_river", "Around Baron"],
-  ["dragon_pit", "Dragon pit"],
-  ["baron_pit", "Baron pit"],
-  ["top_lane", "Top lane"],
-  ["mid_lane", "Mid lane"],
-  ["bot_lane", "Bot lane"],
-  ["blue_jungle_top,blue_jungle_bot,red_jungle_top,red_jungle_bot", "Jungle"],
-  ["blue_base,red_base", "Bases"],
-];
+const ZONES = ["baron_pit", "dragon_pit", "river", "top_lane", "mid_lane", "bot_lane", "blue_top_jungle", "blue_bot_jungle", "red_top_jungle", "red_bot_jungle", "blue_base", "red_base"];
 
-const TAGS: [string, string][] = [
-  ["", "Any reason"],
-  ["outnumbered_start", "Outnumbered start"],
-  ["late_arrival", "Late arrival"],
-  ["carry_caught_first", "Carry caught first"],
-  ["ults_down", "Ultimates down"],
-  ["fought_off_objective", "Fought off objective"],
-  ["overextended", "Overextended"],
-  ["objective_given_up", "Objective given up"],
-  ["picked_before", "Picked before the fight"],
-];
+export function ShouldWin({ ctx }: { ctx: Ctx }) {
+  const team = ctx.team!;
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const [zone, setZone] = useState(params.get("zone") || "");
+  const [tag, setTag] = useState(params.get("tag") || "");
+  const [mode, setMode] = useState<"should" | "all-lost" | "steals">("should");
+  const [opp, setOpp] = useState("");
 
-const MINUTES: [string, string][] = [
-  ["", "Any time"],
-  ["0-15", "0–15 min"],
-  ["15-25", "15–25 min"],
-  ["25-999", "25+ min"],
-];
-
-const MODES: [string, string][] = [
-  ["should", "Should-win, lost"],
-  ["lost", "All lost"],
-  ["won-underdog", "Won as underdog"],
-  ["all", "All fights"],
-];
-
-export default function ShouldWin() {
-  const { teamId, teamName, scope, teams, meta } = useApp();
-  const [sp, setSp] = useSearchParams();
-  const zone = sp.get("zone") ?? "";
-  const tag = sp.get("tag") ?? "";
-  const minutes = sp.get("min") ?? "";
-  const vs = sp.get("vs") ?? "";
-  const mode = sp.get("mode") ?? "should";
-  const minP = Number(sp.get("minP") ?? (meta?.should_win_p ?? 0.65));
-  const set = (k: string, v: string) => {
-    const n = new URLSearchParams(sp);
-    if (v) n.set(k, v);
-    else n.delete(k);
-    setSp(n, { replace: true });
-  };
-  const [lo, hi] = minutes ? minutes.split("-").map(Number) : [0, 0];
-
-  const filter: Record<string, string | number | boolean | undefined> = {
-    zone, tag, vs, minMinute: lo, maxMinute: hi === 999 ? 0 : hi, limit: 300,
-  };
-  if (mode === "should") Object.assign(filter, { outcome: "lost", minP });
-  if (mode === "lost") Object.assign(filter, { outcome: "lost", sort: "p_desc" });
-  if (mode === "won-underdog") Object.assign(filter, { outcome: "won", maxP: 0.35, sort: "p_asc" });
-  if (mode === "all") Object.assign(filter, { sort: "date_desc" });
-
-  const { data, error, loading } = useAsync(
-    () => (teamId ? api.fights(teamId, scope, filter) : Promise.resolve(null)),
-    [teamId, scope.year, scope.split, zone, tag, minutes, vs, mode, minP],
+  const filter = mode === "should" ? { shouldWin: true } : mode === "all-lost" ? { outcome: "lost" } : { outcome: "won", maxP: 0.35 };
+  const st = useLoad(
+    () => api.fights(team.team_id, { ...ctx.scope, ...filter, zone, tag, opp, limit: 300 })
+      .then((rows) => (mode === "steals" ? [...rows].reverse() : rows)),
+    [team.team_id, JSON.stringify(ctx.scope), zone, tag, mode, opp],
   );
+  const opponents = ctx.teams.filter((t) => t.team_id !== team.team_id && t.leagues.some((l) => team.leagues.includes(l)));
 
   return (
     <>
-      <div className="page-head">
+      <div className="head">
         <div>
-          <h1>{mode === "should" ? `Fights ${teamName} should have won` : `${teamName} fights`}</h1>
-          <p>
-            {mode === "should"
-              ? `Teamfights where ${teamName}'s pre-fight win chance was at least ${Math.round(minP * 100)}% and they lost, most favored first. Click a fight to replay it.`
-              : "Teamfights from your team's point of view. Click a fight to replay it."}
-          </p>
+          <h1>{mode === "should" ? "Fights we should have won" : mode === "steals" ? "Fights we stole" : "Every lost fight"}</h1>
+          <p>{team.name} {scopeLabel(ctx)}. {mode === "should" ? "Favored at 65% or more by the review model, then lost." : mode === "steals" ? "Won as an underdog (35% or less)." : "Sorted by how favored the team was."}</p>
         </div>
       </div>
-      <div className="card" style={{ marginBottom: 14 }}>
+      <div className="card" style={{ marginBottom: 16 }}>
         <div className="row">
-          <select value={mode} onChange={(e) => set("mode", e.target.value)} aria-label="Which fights">
-            {MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
+            <option value="should">Should-win losses</option>
+            <option value="all-lost">All lost fights</option>
+            <option value="steals">Underdog wins</option>
           </select>
-          {mode === "should" && (
-            <label className="row muted" style={{ gap: 6 }}>
-              p(win) ≥
-              <input type="range" min={0.5} max={0.95} step={0.05} value={minP} onChange={(e) => set("minP", e.target.value)} />
-              <b style={{ color: "var(--text)", width: 36 }}>{Math.round(minP * 100)}%</b>
-            </label>
-          )}
-          <select value={zone} onChange={(e) => set("zone", e.target.value)} aria-label="Zone">
-            {ZONES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          <select value={zone} onChange={(e) => setZone(e.target.value)}>
+            <option value="">All zones</option>
+            {ZONES.map((z) => <option key={z} value={z}>{zoneName(z)}</option>)}
           </select>
-          <select value={tag} onChange={(e) => set("tag", e.target.value)} aria-label="Loss reason">
-            {TAGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          <select value={tag} onChange={(e) => setTag(e.target.value)}>
+            <option value="">Any loss tag</option>
+            {Object.entries(TAG_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
-          <select value={minutes} onChange={(e) => set("min", e.target.value)} aria-label="Game time">
-            {MINUTES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-          <select value={vs} onChange={(e) => set("vs", e.target.value)} aria-label="Opponent">
+          <select value={opp} onChange={(e) => setOpp(e.target.value)}>
             <option value="">Any opponent</option>
-            {teams.filter((t) => t.team_id !== teamId).map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
+            {opponents.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
           </select>
-          <div className="spacer" />
-          <span className="muted">{data ? `${data.total} fights` : ""}</span>
+          <span className="spacer" />
+          {st.data && <span className="muted">{st.data.length} fights</span>}
         </div>
       </div>
-      <div className="card">
-        {error && <div className="error">{error}</div>}
-        {loading && <div className="loading">Loading fights…</div>}
-        {data && <FightTable fights={data.fights} />}
-      </div>
+      <Loader state={st}>
+        {() => st.data!.length === 0 ? <div className="card empty">No fights match these filters.</div> : (
+          <div className="card flush">
+            <table>
+              <thead>
+                <tr><th>Date</th><th>Opponent</th><th>Game time</th><th>Zone</th><th style={{ width: 150 }}>Win estimate</th><th>Result</th><th>Kills</th><th>Why favored</th><th>Loss tags</th></tr>
+              </thead>
+              <tbody>
+                {st.data!.map((f) => (
+                  <tr key={f.fight_id} className="click" onClick={() => (location.hash = `#/fight/${f.fight_id}?team=${f.team_id}`)}>
+                    <td className="small">{shortDate(f.date)}<div className="faint">{f.stage} · G{f.game_no}</div></td>
+                    <td>{f.opp_name}<div className="small faint">{f.side} side{f.game_won ? " · won game" : " · lost game"}</div></td>
+                    <td className="mono">{mmss(f.t_start)}</td>
+                    <td style={{ textTransform: "capitalize" }}>{zoneName(f.zone)}</td>
+                    <td><PBar p={f.p_win} /></td>
+                    <td><Result won={f.won} /></td>
+                    <td className="mono">{f.kills_for}–{f.kills_against}</td>
+                    <td className="small muted">{(f.reasons || []).filter((r) => r.contrib > 0.1).slice(0, 2).map((r) => r.label).join(", ") || "—"}</td>
+                    <td><Tags tags={f.tags} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Loader>
     </>
   );
 }
