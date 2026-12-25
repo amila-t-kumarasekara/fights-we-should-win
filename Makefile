@@ -12,7 +12,9 @@ build:            ## compile the Go commands into bin/
 	go build -o bin/ ./cmd/...
 
 hooks:            ## install the pre-commit hook that blocks licensed data
-	@mkdir -p .git/hooks && cp scripts/check-no-data.sh .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+	@mkdir -p .git/hooks
+	@if ! cmp -s scripts/check-no-data.sh .git/hooks/pre-commit; then cp scripts/check-no-data.sh .git/hooks/pre-commit; fi
+	@chmod +x .git/hooks/pre-commit
 	@echo "pre-commit data guard installed"
 
 ingest: build     ## replay every LoL feed into DuckDB (fights + features)
